@@ -12,21 +12,22 @@ use clap::{Parser, Subcommand, ValueEnum};
 use time::format_description::well_known::Rfc3339;
 
 use vulnpilot_core::alert::{self, AlertConfig, AlertMessage};
-use vulnpilot_core::client::{ClientOptions, ScopedClient};
 use vulnpilot_core::config::AuditSettings;
 use vulnpilot_core::dep_audit::{self, AuditOptions, ProjectInput};
 use vulnpilot_core::deps;
 use vulnpilot_core::diff::ScanDiff;
 use vulnpilot_core::dns::SystemDns;
+use vulnpilot_core::nuclei::{self, NucleiOptions};
+use vulnpilot_core::pipeline::{self, ScanRequest};
 use vulnpilot_core::feeds::{FeedClient, FeedConfig};
 use vulnpilot_core::model::Severity;
 use vulnpilot_core::ownership::{self, TokenStore};
 use vulnpilot_core::paths;
 use vulnpilot_core::render;
-use vulnpilot_core::report::{ScanReport, Skipped};
-use vulnpilot_core::scanner::{new_stop_flag, now, Scanner};
+use vulnpilot_core::report::ScanReport;
+use vulnpilot_core::scanner::new_stop_flag;
 use vulnpilot_core::schedule;
-use vulnpilot_core::scope::{HostEntry, Scope};
+use vulnpilot_core::scope::Scope;
 use vulnpilot_core::scoring;
 use vulnpilot_core::store::Store;
 use vulnpilot_core::sync;
@@ -78,6 +79,12 @@ enum Command {
         /// Do not send alerts (a dry run still records history)
         #[arg(long)]
         no_alert: bool,
+        /// Do not run Nuclei even if it is installed
+        #[arg(long)]
+        no_nuclei: bool,
+        /// Nuclei templates directory (default: ~/nuclei-templates)
+        #[arg(long)]
+        nuclei_templates: Option<PathBuf>,
     },
     /// Which packages do I run that are vulnerable (OSV) or outdated? Reads lockfiles; sends only package coordinates to OSV
     Audit {
@@ -215,9 +222,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     let db_path = cli.db.clone().unwrap_or_else(paths::db_path);
     match cli.command {
         Command::Verify { host } => verify(&Scope::load(&cli.scope)?, &host).await,
-        Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert } => {
+        Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates } => {
             let scope = Scope::load(&cli.scope)?;
-            scan(scope, ScanArgs { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, db_path }).await
+            scan(scope, ScanArgs { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates, db_path }).await
         }
         Command::Audit { paths: p, report, out, offline, refresh, no_outdated, no_alert } => {
             audit(&db_path, AuditArgs { paths: p, report, out, offline, refresh, no_outdated, no_alert }).await
@@ -289,49 +296,15 @@ struct ScanArgs {
     audit_log: Option<PathBuf>,
     system_proxy: bool,
     no_alert: bool,
+    no_nuclei: bool,
+    nuclei_templates: Option<PathBuf>,
     db_path: PathBuf,
 }
 
 async fn scan(scope: Scope, a: ScanArgs) -> Result<ExitCode> {
-    // Pick targets. Anything named on the command line must already be in scope.
-    let targets: Vec<HostEntry> = match (a.all, a.host) {
-        (true, _) => scope.hosts.clone(),
-        (false, Some(h)) => vec![scope
-            .find_host(&h)
-            .with_context(|| format!("{h} is not in the scope file: refusing to scan it"))?
-            .clone()],
-        (false, None) => bail!("choose what to scan: --all or --host <HOST>"),
-    };
-
-    // Ownership gate: fail closed.
-    let mut skipped: Vec<Skipped> = Vec::new();
-    let mut runnable: Vec<HostEntry> = Vec::new();
-    if scope.require_ownership_proof {
-        let store = TokenStore::load(&token_path())?;
-        let resolver = SystemDns::new().context("cannot start DNS resolver for ownership checks")?;
-        for t in targets {
-            let Some(token) = store.get(t.hostname()).map(str::to_string) else {
-                skipped.push(Skipped {
-                    host: t.host.clone(),
-                    reason: format!("no ownership token yet. Run: vulnpilot-cli verify {}", t.hostname()),
-                });
-                continue;
-            };
-            match ownership::verify_host(&resolver, t.hostname(), &token).await {
-                v if v.is_verified() => runnable.push(t),
-                other => skipped.push(Skipped {
-                    host: t.host.clone(),
-                    reason: format!("ownership not proven ({other:?}). Run: vulnpilot-cli verify {}", t.hostname()),
-                }),
-            }
-        }
-    } else {
-        runnable = targets;
+    if !a.all && a.host.is_none() {
+        bail!("choose what to scan: --all or --host <HOST>");
     }
-    for s in &skipped {
-        eprintln!("skipped {}: {}", s.host, s.reason);
-    }
-
     let stop = new_stop_flag();
     {
         let stop = stop.clone();
@@ -343,96 +316,58 @@ async fn scan(scope: Scope, a: ScanArgs) -> Result<ExitCode> {
         });
     }
 
-    // History store (also the home of the KEV/EPSS data that `sync` fetched). Optional: a problem here is
-    // loud but never blocks the scan itself.
-    let mut store = match Store::open(&a.db_path) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            eprintln!("WARNING: history database unavailable ({e:#}); scanning without history, KEV or EPSS data from `sync`");
-            None
-        }
-    };
-
     let audit_path = a.audit_log.unwrap_or_else(paths::audit_log_path);
-    let threat_path = a.threat_data.unwrap_or_else(|| paths::config_dir().join("threat-data.json"));
-    let mut threat_data = ThreatData::load(&threat_path)?.with_seed();
-    if let Some(s) = &store {
-        match s.threat_data() {
-            Ok(t) => threat_data = threat_data.merge(t),
-            Err(e) => eprintln!("WARNING: could not read KEV/EPSS data from the database: {e:#}"),
-        }
-    }
-    let threat = Arc::new(threat_data);
-    let scope_copy = scope.clone();
-    let client = ScopedClient::new(
-        scope,
-        ClientOptions {
-            audit_log: Some(audit_path.clone()),
-            stop: stop.clone(),
-            active_enabled: a.active,
-            system_proxy: a.system_proxy,
-            ..Default::default()
-        },
-    )?;
-    let scanner = Scanner::new(client, a.active)
-        .with_dns(Arc::new(SystemDns::new().context("cannot start DNS resolver")?))
-        .with_threat(threat.clone());
-
-    let started = now();
-    let mut results = Vec::new();
-    for h in &runnable {
-        eprintln!("scanning {} ...", h.host);
-        results.push(scanner.scan_host(h).await);
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-    }
-
-    let mode = if a.active { "active" } else { "passive" };
-    let note = scoring::score_hosts(&scope_copy, &threat, &mut results);
-    let mut rep = ScanReport::new(mode, started, results, skipped).with_scoring_note(note);
-
-    // Record history and diff. This also carries each finding's true `first_seen` into the report.
-    let diff: Option<ScanDiff> = if rep.hosts.is_empty() {
-        eprintln!("nothing was scanned, so nothing was recorded in history");
-        None
-    } else if let Some(s) = store.as_mut() {
-        match s.save_scan(&mut rep, &scope_copy) {
-            Ok(saved) => {
-                println!("history: recorded as scan #{} ({})", saved.id, a.db_path.display());
-                Some(saved.diff)
-            }
-            Err(e) => {
-                eprintln!("WARNING: could not record scan history: {e:#}");
-                None
-            }
-        }
-    } else {
-        None
+    let nuclei = (!a.no_nuclei).then(|| NucleiOptions { templates_dir: a.nuclei_templates.clone(), ..Default::default() });
+    let req = ScanRequest {
+        scope: scope.clone(),
+        hosts: a.host.into_iter().collect(),
+        active: a.active,
+        nuclei,
+        db_path: a.db_path.clone(),
+        audit_log: audit_path.clone(),
+        threat_path: a.threat_data.unwrap_or_else(|| paths::config_dir().join("threat-data.json")),
+        token_path: token_path(),
+        system_proxy: a.system_proxy,
+        stop: stop.clone(),
     };
+    let progress: vulnpilot_core::scanner::Progress = Arc::new(|e| {
+        use vulnpilot_core::scanner::ScanEvent::*;
+        match e {
+            HostStarted { host } => eprintln!("scanning {host} ..."),
+            NucleiStarted { tier, targets } => eprintln!("nuclei ({tier}) on {targets} host(s): every request goes through the scope proxy ..."),
+            NucleiSkipped { reason } => eprintln!("nuclei skipped: {reason}"),
+            _ => {}
+        }
+    });
+    let mut outcome = pipeline::run_scan(req, Some(progress)).await?;
+    for s in &outcome.report.skipped {
+        eprintln!("skipped {}: {}", s.host, s.reason);
+    }
+    if let Some(e) = &outcome.history_error {
+        eprintln!("WARNING: {e}");
+    }
+    if let Some(id) = outcome.scan_id {
+        println!("history: recorded as scan #{id} ({})", a.db_path.display());
+    } else if outcome.report.hosts.is_empty() {
+        eprintln!("nothing was scanned, so nothing was recorded in history");
+    }
 
-    print_summary(&rep);
-    if let Some(d) = &diff {
+    print_summary(&outcome.report);
+    if let Some(d) = &outcome.diff {
         print_diff(d);
     }
 
-    let stamp = rep.started_at.format(&Rfc3339).unwrap_or_default().replace(':', "-");
-    write_reports(&rep, &a.report, &a.out, &stamp)?;
+    let stamp = outcome.report.started_at.format(&Rfc3339).unwrap_or_default().replace(':', "-");
+    write_reports(&outcome.report, &a.report, &a.out, &stamp)?;
     println!("audit log: {}", audit_path.display());
 
     if !a.no_alert {
-        if let Some(d) = &diff {
-            send_scan_alerts(&rep, d, store.as_mut()).await;
+        if let (Some(d), Ok(mut store)) = (&outcome.diff, Store::open(&a.db_path)) {
+            send_scan_alerts(&outcome.report, d, Some(&mut store)).await;
         }
     }
-
-    // Exit codes for CI: 2 = Critical/High or exploited-in-the-wild found; 3 = scan incomplete (a host was
-    // skipped, unreachable or stopped), so "no findings" cannot be mistaken for "clean"; 0 = all clear.
-    let incomplete = !rep.skipped.is_empty()
-        || rep.hosts.is_empty()
-        || rep.hosts.iter().any(|h| !h.reachable)
-        || stop.load(Ordering::Relaxed);
-    Ok(exit_for(&rep, incomplete))
+    let rep = std::mem::replace(&mut outcome.report, ScanReport::new("passive", vulnpilot_core::scanner::now(), vec![], vec![]));
+    Ok(exit_for(&rep, outcome.incomplete))
 }
 
 fn exit_for(rep: &ScanReport, incomplete: bool) -> ExitCode {
@@ -706,7 +641,18 @@ async fn sync_all(db: &Path) -> Result<ExitCode> {
             eprintln!("OSV   FAILED: {e:#}");
         }
     }
-    println!("Nuclei templates: not part of Phase 3 (arrives with Nuclei in Phase 4).");
+    let nopts = NucleiOptions::default();
+    if nuclei::find_binary(&nopts).is_none() {
+        println!("Nuclei skipped: not installed. To get broad template coverage, {}", nuclei::INSTALL_HINT);
+    } else {
+        match nuclei::update_templates(&nopts).await {
+            Ok(msg) => println!("Nuclei ok: templates updated ({msg})"),
+            Err(e) => {
+                failed = true;
+                eprintln!("Nuclei FAILED: {e:#}");
+            }
+        }
+    }
     Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }
 
@@ -897,6 +843,10 @@ fn print_summary(rep: &ScanReport) {
         }
         for e in &h.errors {
             println!("  incomplete: {e}");
+        }
+        if !h.manual_review.is_empty() {
+            let areas: Vec<&str> = h.manual_review.iter().map(|i| i.area.split(" (").next().unwrap_or(&i.area)).collect();
+            println!("  manual review (what a scanner cannot find): {}", areas.join("; "));
         }
     }
     if let Some(n) = &rep.scoring_note {

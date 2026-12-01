@@ -1,0 +1,13 @@
+id: vp-bruteforce
+info:
+  name: Forbidden category (must never run)
+  author: vulnpilot-tests
+  severity: high
+  tags: exposure,bruteforce
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/debug.log"
+    matchers:
+      - type: word
+        words: ["PHP Warning"]

@@ -6,6 +6,7 @@ pub mod feeds;
 pub use feeds::{kev_catalog, osv_vuln, spawn_feeds, FeedMock};
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -33,11 +34,21 @@ pub enum Mode {
     CdnFront,
     /// The shop's origin server, answering directly with no CDN headers.
     Origin,
+    /// Serves a login page but answers 429 after a few requests (a site that DOES throttle).
+    LoginThrottled,
+}
+
+/// State shared between the server task and the test that owns it.
+pub struct Shared {
+    mode: Mutex<Mode>,
+    /// Path of every POST received (tests assert what was, and was not, ever POSTed).
+    posts: Mutex<Vec<String>>,
+    login_hits: AtomicUsize,
 }
 
 pub struct TestServer {
     pub addr: SocketAddr,
-    mode: Arc<Mutex<Mode>>,
+    shared: Arc<Shared>,
     handle: JoinHandle<()>,
 }
 
@@ -50,7 +61,11 @@ impl TestServer {
     }
     /// Flip the server's behavior between scans (e.g. "the team fixed the issues").
     pub fn set_mode(&self, mode: Mode) {
-        *self.mode.lock().unwrap() = mode;
+        *self.shared.mode.lock().unwrap() = mode;
+    }
+    /// Paths of every POST this server has received.
+    pub fn posts(&self) -> Vec<String> {
+        self.shared.posts.lock().unwrap().clone()
     }
 }
 
@@ -69,12 +84,12 @@ pub async fn serve_on(addr: SocketAddr, mode: Mode) -> TestServer {
     assert!(addr.ip().is_loopback(), "testtarget only binds to loopback");
     let listener = TcpListener::bind(addr).await.expect("bind");
     let addr = listener.local_addr().unwrap();
-    let mode = Arc::new(Mutex::new(mode));
-    let app = Router::new().fallback(handle).with_state(mode.clone());
+    let shared = Arc::new(Shared { mode: Mutex::new(mode), posts: Mutex::new(Vec::new()), login_hits: AtomicUsize::new(0) });
+    let app = Router::new().fallback(handle).with_state(shared.clone());
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    TestServer { addr, mode, handle }
+    TestServer { addr, shared, handle }
 }
 
 /// A tiny webhook receiver for alert tests: `POST /hook` records the body and returns 200,
@@ -135,9 +150,13 @@ fn not_found() -> Response {
     resp(StatusCode::NOT_FOUND, "text/plain", "Not found")
 }
 
-async fn handle(State(shared): State<Arc<Mutex<Mode>>>, req: Request) -> Response {
-    let mode = *shared.lock().unwrap();
+async fn handle(State(shared): State<Arc<Shared>>, req: Request) -> Response {
+    let mode = *shared.mode.lock().unwrap();
     let path = req.uri().path().to_string();
+    let is_post = req.method() == axum::http::Method::POST;
+    if is_post {
+        shared.posts.lock().unwrap().push(path.clone());
+    }
     let query = req.uri().query().unwrap_or("").to_string();
     let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
 
@@ -157,6 +176,18 @@ async fn handle(State(shared): State<Arc<Mutex<Mode>>>, req: Request) -> Respons
             r
         }
         (Mode::Hardened, _) => not_found(),
+
+        (Mode::LoginThrottled, "/login") => {
+            let n = shared.login_hits.fetch_add(1, Ordering::SeqCst) + 1;
+            if n > 3 {
+                let mut r = resp(StatusCode::TOO_MANY_REQUESTS, "text/plain", "slow down");
+                r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+                r
+            } else {
+                resp(StatusCode::OK, "text/html", "<html><body><form method=\"post\" action=\"/login\"><input name=u><input type=\"password\" name=p></form></body></html>")
+            }
+        }
+        (Mode::LoginThrottled, _) => not_found(),
 
         (Mode::CdnFront, "/") | (Mode::Origin, "/") => {
             let mut r = resp(StatusCode::OK, "text/html", "<!doctype html><html><head><title>Acme Shop</title></head><body>shop</body></html>");
@@ -195,7 +226,8 @@ async fn handle(State(shared): State<Arc<Mutex<Mode>>>, req: Request) -> Respons
 <meta name="generator" content="WordPress 6.1.1" />
 <link rel="stylesheet" href="/wp-content/plugins/akismet/a.css?ver=4.0.1">
 <script src="/static/app.js"></script>
-<script src="https://cdn.other.invalid/lib.js"></script></head><body>welcome</body></html>"#,
+<script src="https://cdn.other.invalid/lib.js"></script></head><body>welcome <a href="/login">Sign in</a>
+<form method="post" action="/contact/send"><input name="msg"><input type="submit"></form></body></html>"#,
             );
             // static, human-readable session cookie with no flags
             r.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("session=admin_session; Path=/"));
@@ -232,8 +264,25 @@ async fn handle(State(shared): State<Arc<Mutex<Mode>>>, req: Request) -> Respons
             "application/json",
             r#"[{"id":1,"name":"Ada","email":"ada@example.invalid"},{"id":2,"name":"Bob","email":"bob@example.invalid"}]"#,
         ),
+        (Mode::Weak, "/login") => resp(
+            StatusCode::OK,
+            "text/html",
+            "<html><head><title>Sign in</title></head><body><form method=\"post\" action=\"/login\"><input name=u><input type=\"password\" name=p></form></body></html>",
+        ),
+        // a Tomcat-style manager: answers 401 with the telltale realm (the scanner must never try to log in)
+        (Mode::Weak, "/manager/html") => {
+            let mut r = resp(StatusCode::UNAUTHORIZED, "text/html", "<html>401 Unauthorized</html>");
+            r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"Tomcat Manager Application\""));
+            r
+        }
+        // a contact form whose handler blows up on malformed input and leaks internals
+        (Mode::Weak, "/contact/send") if is_post => resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "text/plain",
+            "Traceback (most recent call last):\n  File \"/app/contact.py\", line 7, in send\nValueError: bad form data\nDATABASE_URL=postgres://app:s3cr3tpw@db/prod\nSECRET_KEY=abcdef0123456789abcdef",
+        ),
         // verbose error on bad input (used by later checks)
-        (Mode::Weak, "/search") if query.contains('\'') => resp(
+        (Mode::Weak, "/search") if query.contains('\'') || query.contains("%27") => resp(
             StatusCode::INTERNAL_SERVER_ERROR,
             "text/plain",
             "Traceback (most recent call last):\n  File \"/app/db.py\", line 42, in query\npsycopg2.errors.SyntaxError: unterminated quoted string\nDATABASE_URL=postgres://app:***@db/prod",

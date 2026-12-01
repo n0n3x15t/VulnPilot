@@ -1,0 +1,13 @@
+id: vp-default-login
+info:
+  name: Default login (must never run)
+  author: vulnpilot-tests
+  severity: high
+  tags: exposure,default-login
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/debug.log"
+    matchers:
+      - type: word
+        words: ["PHP Warning"]

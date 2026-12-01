@@ -474,6 +474,7 @@ mod tests {
             errors: vec![],
             checks_completed: completed.iter().map(|s| s.to_string()).collect(),
             notes: vec![],
+            manual_review: vec![],
             findings,
         }
     }

@@ -137,6 +137,9 @@ impl Check for CookieFlags {
         let https = resp.url.scheme() == "https";
         let mut findings = Vec::new();
         for raw in resp.header_all("set-cookie") {
+            if parse_set_cookie(raw).is_some_and(|c| is_session_like(&c.name)) {
+                ctx.signal("session");
+            }
             let Some(issue) = analyze(raw, https) else { continue };
             let value_len = parse_set_cookie(raw).map(|c| c.value_len).unwrap_or(0);
 

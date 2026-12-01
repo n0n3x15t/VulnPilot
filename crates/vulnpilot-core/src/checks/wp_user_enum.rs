@@ -45,6 +45,7 @@ impl Check for WpUserEnum {
             Ok(r) if r.status == 200 => {
                 let users = parse_rest_users(&r.text());
                 if !users.is_empty() {
+                    ctx.signal("wordpress");
                     let shown: Vec<String> = users.iter().take(3).map(|u| mask(u)).collect();
                     findings.push(Finding::new(
                         ID,

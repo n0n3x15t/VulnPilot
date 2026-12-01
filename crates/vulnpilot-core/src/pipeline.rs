@@ -1,0 +1,226 @@
+//! The whole scan, once: ownership gate, per-host checks, Nuclei, scoring, history and diff.
+//! The CLI and the desktop app both call [`run_scan`], so they behave identically; only presentation differs.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+
+use crate::client::{ClientOptions, ScopedClient};
+use crate::diff::ScanDiff;
+use crate::dns::SystemDns;
+use crate::nuclei::{self, NucleiOptions, NucleiTier};
+use crate::ownership::{self, TokenStore};
+use crate::report::{ScanReport, Skipped};
+use crate::scanner::{now, HostResult, Progress, ScanEvent, Scanner};
+use crate::scope::{HostEntry, Scope};
+use crate::scoring;
+use crate::store::Store;
+use crate::threat::ThreatData;
+
+pub struct ScanRequest {
+    pub scope: Scope,
+    /// Hosts to scan, as written in scope.yaml. Empty means every host in scope.
+    pub hosts: Vec<String>,
+    pub active: bool,
+    /// `None` disables Nuclei.
+    pub nuclei: Option<NucleiOptions>,
+    pub db_path: PathBuf,
+    pub audit_log: PathBuf,
+    pub threat_path: PathBuf,
+    pub token_path: PathBuf,
+    pub system_proxy: bool,
+    pub stop: Arc<AtomicBool>,
+}
+
+pub struct ScanOutcome {
+    pub report: ScanReport,
+    pub diff: Option<ScanDiff>,
+    pub scan_id: Option<i64>,
+    /// Set when history could not be written (the scan result itself is still returned).
+    pub history_error: Option<String>,
+    /// Not everything requested was checked: a host was skipped or unreachable, the scan was stopped, or Nuclei failed.
+    pub incomplete: bool,
+    pub stopped: bool,
+}
+
+fn emit(p: &Option<Progress>, e: ScanEvent) {
+    if let Some(p) = p {
+        p(e);
+    }
+}
+
+/// Pick the hosts to scan. Anything named must already be in scope.
+pub fn select_hosts(scope: &Scope, names: &[String]) -> Result<Vec<HostEntry>> {
+    if names.is_empty() {
+        return Ok(scope.hosts.clone());
+    }
+    names
+        .iter()
+        .map(|h| scope.find_host(h).cloned().with_context(|| format!("{h} is not in the scope file: refusing to scan it")))
+        .collect()
+}
+
+pub async fn run_scan(req: ScanRequest, progress: Option<Progress>) -> Result<ScanOutcome> {
+    let targets = select_hosts(&req.scope, &req.hosts)?;
+
+    // Ownership gate: fail closed.
+    let mut skipped: Vec<Skipped> = Vec::new();
+    let mut runnable: Vec<HostEntry> = Vec::new();
+    if req.scope.require_ownership_proof {
+        let tokens = TokenStore::load(&req.token_path)?;
+        let resolver = SystemDns::new().context("cannot start the DNS resolver for ownership checks")?;
+        for t in targets {
+            let Some(token) = tokens.get(t.hostname()).map(str::to_string) else {
+                skipped.push(Skipped { host: t.host.clone(), reason: format!("no ownership token yet. Run: vulnpilot-cli verify {}", t.hostname()) });
+                continue;
+            };
+            match ownership::verify_host(&resolver, t.hostname(), &token).await {
+                v if v.is_verified() => runnable.push(t),
+                other => skipped.push(Skipped { host: t.host.clone(), reason: format!("ownership not proven ({other:?}). Run: vulnpilot-cli verify {}", t.hostname()) }),
+            }
+        }
+    } else {
+        runnable = targets;
+    }
+    for s in &skipped {
+        emit(&progress, ScanEvent::Skipped { host: s.host.clone(), reason: s.reason.clone() });
+    }
+
+    // History store, also the home of the KEV/EPSS data `sync` fetched. A problem here never blocks the scan.
+    let mut history_error: Option<String> = None;
+    let mut store = match Store::open(&req.db_path) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            history_error = Some(format!("history database unavailable ({e:#}); scanning without history or the KEV/EPSS data from `sync`"));
+            None
+        }
+    };
+    let mut threat_data = ThreatData::load(&req.threat_path)?.with_seed();
+    if let Some(s) = &store {
+        if let Ok(t) = s.threat_data() {
+            threat_data = threat_data.merge(t);
+        }
+    }
+    let threat = Arc::new(threat_data);
+
+    let scope = req.scope.clone();
+    let client = ScopedClient::new(
+        req.scope.clone(),
+        ClientOptions { audit_log: Some(req.audit_log.clone()), stop: req.stop.clone(), active_enabled: req.active, system_proxy: req.system_proxy, ..Default::default() },
+    )?;
+    let mut scanner = Scanner::new(client.clone(), req.active).with_dns(Arc::new(SystemDns::new().context("cannot start the DNS resolver")?)).with_threat(threat.clone());
+    if let Some(p) = &progress {
+        scanner = scanner.with_progress(p.clone());
+    }
+
+    emit(&progress, ScanEvent::Started { hosts: runnable.iter().map(|h| h.host.clone()).collect(), active: req.active });
+    let started = now();
+    let mut results: Vec<HostResult> = Vec::new();
+    for h in &runnable {
+        results.push(scanner.scan_host(h).await);
+        if req.stop.load(Ordering::Relaxed) {
+            break;
+        }
+    }
+
+    let mut nuclei_failed = false;
+    if let Some(nopts) = &req.nuclei {
+        nuclei_failed = run_nuclei(&client, &runnable, &mut results, nopts, req.active, &threat, &progress, &req.stop).await;
+    }
+
+    let mode = if req.active { "active" } else { "passive" };
+    let note = scoring::score_hosts(&scope, &threat, &mut results);
+    let mut report = ScanReport::new(mode, started, results, skipped).with_scoring_note(note);
+
+    let (mut diff, mut scan_id) = (None, None);
+    if !report.hosts.is_empty() {
+        if let Some(s) = store.as_mut() {
+            match s.save_scan(&mut report, &scope) {
+                Ok(saved) => {
+                    emit(&progress, ScanEvent::Saved { scan_id: saved.id });
+                    scan_id = Some(saved.id);
+                    diff = Some(saved.diff);
+                }
+                Err(e) => history_error = Some(format!("could not record scan history: {e:#}")),
+            }
+        }
+    }
+
+    let stopped = req.stop.load(Ordering::Relaxed);
+    emit(
+        &progress,
+        ScanEvent::Finished {
+            findings: report.findings().count(),
+            critical: report.count(crate::model::Severity::Critical),
+            high: report.count(crate::model::Severity::High),
+            stopped,
+        },
+    );
+    let incomplete = !report.skipped.is_empty() || report.hosts.is_empty() || report.hosts.iter().any(|h| !h.reachable) || stopped || nuclei_failed;
+    Ok(ScanOutcome { report, diff, scan_id, history_error, incomplete, stopped })
+}
+
+/// Run Nuclei's safe tier on every reachable host, and its active tier on those that opted in (with `--active`).
+/// Returns true if a run that should have worked failed.
+#[allow(clippy::too_many_arguments)]
+async fn run_nuclei(client: &ScopedClient, hosts: &[HostEntry], results: &mut [HostResult], nopts: &NucleiOptions, active: bool, threat: &ThreatData, progress: &Option<Progress>, stop: &Arc<AtomicBool>) -> bool {
+    let reachable: Vec<HostEntry> = hosts.iter().filter(|h| results.iter().any(|r| r.host == h.host && r.reachable)).cloned().collect();
+    if reachable.is_empty() || stop.load(Ordering::Relaxed) {
+        return false;
+    }
+    if let Err(why) = nuclei::availability(nopts) {
+        for r in results.iter_mut().filter(|r| r.reachable) {
+            r.skipped_checks.push(format!("nuclei ({why})"));
+        }
+        emit(progress, ScanEvent::NucleiSkipped { reason: why });
+        return false;
+    }
+
+    let mut failed = false;
+    let mut tiers = vec![(NucleiTier::Safe, reachable.clone())];
+    if active {
+        let ok: Vec<HostEntry> = reachable.iter().filter(|h| h.active_ok).cloned().collect();
+        if !ok.is_empty() {
+            tiers.push((NucleiTier::Active, ok));
+        }
+    }
+    for (tier, hs) in tiers {
+        let label = if tier == NucleiTier::Safe { "safe" } else { "active" };
+        emit(progress, ScanEvent::NucleiStarted { tier: label.into(), targets: hs.len() });
+        match nuclei::run_tier(client, &hs, tier, nopts, threat).await {
+            Ok(run) => {
+                emit(progress, ScanEvent::NucleiFinished { tier: label.into(), findings: run.findings.len(), requests: run.requests, blocked: run.blocked, completed: run.completed });
+                for h in &hs {
+                    let Some(r) = results.iter_mut().find(|r| r.host == h.host) else { continue };
+                    r.findings.extend(run.findings.iter().filter(|(host, _)| host == &h.host).map(|(_, f)| f.clone()));
+                    r.notes.push(format!(
+                        "nuclei ({label}): {} request(s) sent through the scope proxy, {} blocked by policy",
+                        run.requests, run.blocked
+                    ));
+                    if run.completed {
+                        r.checks_completed.push(tier.check_id().to_string());
+                    } else {
+                        r.errors.extend(run.errors.iter().map(|e| format!("{}: {e}", tier.check_id())));
+                    }
+                }
+                failed |= !run.completed;
+            }
+            Err(e) => {
+                failed = true;
+                for h in &hs {
+                    if let Some(r) = results.iter_mut().find(|r| r.host == h.host) {
+                        r.errors.push(format!("{}: {e:#}", tier.check_id()));
+                    }
+                }
+            }
+        }
+    }
+    failed
+}
+
+/// Convenience for callers that only want the hosts' names.
+pub fn host_names(scope: &Scope) -> Vec<String> {
+    scope.hosts.iter().map(|h| h.host.clone()).collect()
+}

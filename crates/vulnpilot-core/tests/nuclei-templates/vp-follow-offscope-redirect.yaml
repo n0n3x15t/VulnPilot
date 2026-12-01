@@ -1,0 +1,15 @@
+id: vp-follow-offscope-redirect
+info:
+  name: Follows a redirect to an off-scope host (must come back through the proxy and be blocked)
+  author: vulnpilot-tests
+  severity: info
+  tags: exposure
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/redir-offscope"
+    redirects: true
+    max-redirects: 3
+    matchers:
+      - type: word
+        words: ["blocked by VulnPilot"]

@@ -13,6 +13,25 @@ use crate::model::{Finding, Tier};
 use crate::scope::HostEntry;
 use crate::threat::ThreatData;
 
+/// What a running scan reports as it goes (the desktop app turns these into its live progress view).
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ScanEvent {
+    Started { hosts: Vec<String>, active: bool },
+    Skipped { host: String, reason: String },
+    HostStarted { host: String },
+    CheckStarted { host: String, check: String },
+    CheckFinished { host: String, check: String, findings: usize },
+    HostFinished { host: String, reachable: bool, findings: usize },
+    NucleiStarted { tier: String, targets: usize },
+    NucleiFinished { tier: String, findings: usize, requests: usize, blocked: usize, completed: bool },
+    NucleiSkipped { reason: String },
+    Saved { scan_id: i64 },
+    Finished { findings: usize, critical: usize, high: usize, stopped: bool },
+}
+
+pub type Progress = Arc<dyn Fn(ScanEvent) + Send + Sync>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostResult {
     pub host: String,
@@ -27,6 +46,9 @@ pub struct HostResult {
     /// Informational caveats that are not failures (e.g. "versions are ranges: no lockfile").
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Where a human should look: the flaws no scanner reliably finds (see [`crate::checklist`]).
+    #[serde(default)]
+    pub manual_review: Vec<crate::checklist::ReviewItem>,
     pub findings: Vec<Finding>,
 }
 
@@ -36,6 +58,7 @@ pub struct Scanner {
     active: bool,
     dns: Option<ScopedDns>,
     threat: Arc<ThreatData>,
+    progress: Option<Progress>,
 }
 
 impl Scanner {
@@ -44,7 +67,7 @@ impl Scanner {
     }
 
     pub fn with_registry(client: ScopedClient, active: bool, registry: Vec<Box<dyn Check>>) -> Self {
-        Scanner { client, registry, active, dns: None, threat: Arc::new(ThreatData::seed()) }
+        Scanner { client, registry, active, dns: None, threat: Arc::new(ThreatData::seed()), progress: None }
     }
 
     /// Give checks DNS access. The resolver is wrapped so it can only ever query in-scope names.
@@ -58,6 +81,17 @@ impl Scanner {
         self
     }
 
+    pub fn with_progress(mut self, p: Progress) -> Self {
+        self.progress = Some(p);
+        self
+    }
+
+    fn emit(&self, e: ScanEvent) {
+        if let Some(p) = &self.progress {
+            p(e);
+        }
+    }
+
     pub async fn scan_host(&self, host: &HostEntry) -> HostResult {
         let mut result = HostResult {
             host: host.host.clone(),
@@ -66,13 +100,16 @@ impl Scanner {
             errors: vec![],
             checks_completed: vec![],
             notes: vec![],
+            manual_review: vec![],
             findings: vec![],
         };
 
+        self.emit(ScanEvent::HostStarted { host: host.host.clone() });
         // Preflight so an unreachable host is reported as unreachable, not as "clean".
         if let Err(e) = self.client.get(&host.base_url(), "preflight").await {
             result.reachable = false;
             result.errors.push(format!("preflight: {e}"));
+            self.emit(ScanEvent::HostFinished { host: host.host.clone(), reachable: false, findings: 0 });
             return result;
         }
 
@@ -95,12 +132,17 @@ impl Scanner {
                 continue;
             }
             tracing::info!(check = check.id(), host = %host.host, "running check");
-            result.findings.extend(check.run(&ctx).await);
+            self.emit(ScanEvent::CheckStarted { host: host.host.clone(), check: check.id().to_string() });
+            let found = check.run(&ctx).await;
+            self.emit(ScanEvent::CheckFinished { host: host.host.clone(), check: check.id().to_string(), findings: found.len() });
+            result.findings.extend(found);
             if !ctx.check_failed(check.id()) && !self.client.is_stopped() {
                 result.checks_completed.push(check.id().to_string());
             }
         }
         result.errors.extend(ctx.take_errors());
+        result.manual_review = crate::checklist::build(&ctx.signals());
+        self.emit(ScanEvent::HostFinished { host: host.host.clone(), reachable: true, findings: result.findings.len() });
         result
     }
 }

@@ -199,6 +199,7 @@ mod tests {
             errors: vec![],
             checks_completed: vec![],
             notes: vec![],
+            manual_review: vec![],
             findings: vec![finding(Severity::High, Some("CVE-1"))],
         }];
         let note = score_hosts(&scope, &ThreatData::default(), &mut hosts);

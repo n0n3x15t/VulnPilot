@@ -194,6 +194,9 @@ impl Check for SoftwareFingerprint {
         }
 
         let mut findings = Vec::new();
+        if comps.iter().any(|c| c.product == "wordpress" || c.product.starts_with("wp-plugin:")) {
+            ctx.signal("wordpress");
+        }
         for c in dedupe(comps) {
             findings.extend(findings_for(&c, &ctx.threat, ctx.host_name(), "/", &format!("GET {home}")));
         }

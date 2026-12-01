@@ -23,6 +23,10 @@ pub struct CheckContext {
     pub threat: Arc<ThreatData>,
     errors: Mutex<Vec<String>>,
     failed: Mutex<std::collections::BTreeSet<String>>,
+    /// Facts checks noticed about the site ("login", "api", "wordpress", ...). Feed the manual-review checklist.
+    signals: Mutex<std::collections::BTreeSet<String>>,
+    /// Login page discovery is shared: one search serves every check that needs it.
+    pub login: tokio::sync::OnceCell<Option<crate::checks::common::LoginPage>>,
 }
 
 impl CheckContext {
@@ -35,7 +39,19 @@ impl CheckContext {
             threat: Arc::new(ThreatData::seed()),
             errors: Mutex::new(Vec::new()),
             failed: Mutex::new(std::collections::BTreeSet::new()),
+            signals: Mutex::new(std::collections::BTreeSet::new()),
+            login: tokio::sync::OnceCell::new(),
         }
+    }
+
+    pub fn signal(&self, name: &str) {
+        if let Ok(mut s) = self.signals.lock() {
+            s.insert(name.to_string());
+        }
+    }
+
+    pub fn signals(&self) -> std::collections::BTreeSet<String> {
+        self.signals.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
     pub fn with_dns(mut self, dns: Option<ScopedDns>) -> Self {
@@ -101,5 +117,11 @@ pub fn default_registry() -> Vec<Box<dyn Check>> {
         Box::new(crate::checks::email_dns::EmailDns),
         Box::new(crate::checks::origin_exposure::OriginExposure),
         Box::new(crate::checks::info_disclosure::InfoDisclosure),
+        Box::new(crate::checks::surface_map::SurfaceMap),
+        // active tier: only run with --active AND the host's `active_ok: true`
+        Box::new(crate::checks::api_auth_missing::ApiAuthMissing),
+        Box::new(crate::checks::verbose_errors::VerboseErrors),
+        Box::new(crate::checks::auth_rate_limit::AuthRateLimit),
+        Box::new(crate::checks::default_cred_advisory::DefaultCredAdvisory),
     ]
 }

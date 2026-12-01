@@ -24,6 +24,17 @@ pub struct HostErrorView {
     pub error: String,
 }
 
+pub struct ReviewItemView {
+    pub area: String,
+    pub why: String,
+    pub how: String,
+}
+
+pub struct ChecklistView {
+    pub host: String,
+    pub items: Vec<ReviewItemView>,
+}
+
 pub struct HostNoteView {
     pub host: String,
     pub note: String,
@@ -67,6 +78,7 @@ pub struct HtmlReport {
     pub skipped: Vec<SkippedView>,
     pub host_errors: Vec<HostErrorView>,
     pub host_notes: Vec<HostNoteView>,
+    pub checklists: Vec<ChecklistView>,
     pub findings: Vec<FindingView>,
 }
 
@@ -143,6 +155,15 @@ impl HtmlReport {
                 .hosts
                 .iter()
                 .flat_map(|h| h.notes.iter().map(move |n| HostNoteView { host: h.host.clone(), note: n.clone() }))
+                .collect(),
+            checklists: r
+                .hosts
+                .iter()
+                .filter(|h| !h.manual_review.is_empty())
+                .map(|h| ChecklistView {
+                    host: h.host.clone(),
+                    items: h.manual_review.iter().map(|i| ReviewItemView { area: i.area.clone(), why: i.why.clone(), how: i.how.clone() }).collect(),
+                })
                 .collect(),
             findings: ranked.iter().enumerate().map(|(i, f)| view(i, f)).collect(),
         }
@@ -234,6 +255,7 @@ pub fn to_markdown(r: &ScanReport) -> String {
     o.push_str("## Findings index (fix first)\n\n");
     if ranked.is_empty() {
         o.push_str("No findings.\n\n");
+        push_checklist_md(&mut o, r);
         return o;
     }
     o.push_str("| ID | Severity | Score | Finding | Endpoint |\n|---|---|---|---|---|\n");
@@ -274,7 +296,23 @@ pub fn to_markdown(r: &ScanReport) -> String {
         }
         o.push_str(&format!("**Recommended fix.** {}\n\n", md_escape(&f.remediation)));
     }
+    push_checklist_md(&mut o, r);
     o
+}
+
+fn push_checklist_md(o: &mut String, r: &ScanReport) {
+    let any = r.hosts.iter().any(|h| !h.manual_review.is_empty());
+    if !any {
+        return;
+    }
+    o.push_str("## Manual review checklist\n\nThese are the flaws an automated scan cannot reliably find. Each host's list is tailored to what the scan noticed about it.\n\n");
+    for h in r.hosts.iter().filter(|h| !h.manual_review.is_empty()) {
+        o.push_str(&format!("### `{}`\n\n", h.host.replace('`', "")));
+        for (i, it) in h.manual_review.iter().enumerate() {
+            o.push_str(&format!("{}. **{}**: {} *To check:* {}\n", i + 1, md_escape(&it.area), md_escape(&it.why), md_escape(&it.how)));
+        }
+        o.push('\n');
+    }
 }
 
 #[cfg(test)]
@@ -294,7 +332,7 @@ mod tests {
     }
 
     fn report(findings: Vec<Finding>) -> ScanReport {
-        let host = HostResult { host: "h.test".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], notes: vec![], findings };
+        let host = HostResult { host: "h.test".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], notes: vec![], manual_review: vec![], findings };
         ScanReport::new("passive", OffsetDateTime::now_utc(), vec![host], vec![])
     }
 

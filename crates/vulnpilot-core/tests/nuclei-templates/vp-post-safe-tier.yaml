@@ -1,0 +1,16 @@
+id: vp-post-safe-tier
+info:
+  name: POST in the safe tier (must be blocked)
+  author: vulnpilot-tests
+  severity: low
+  tags: exposure
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}/api/contacts"
+    headers:
+      Content-Type: application/x-www-form-urlencoded
+    body: "probe=1"
+    matchers:
+      - type: word
+        words: ["Ada"]

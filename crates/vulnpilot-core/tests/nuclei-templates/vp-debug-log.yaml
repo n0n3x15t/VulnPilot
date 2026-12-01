@@ -1,0 +1,20 @@
+id: vp-debug-log
+info:
+  name: Debug log exposed (test template)
+  author: vulnpilot-tests
+  severity: medium
+  description: Fixture template that detects the testtarget's /debug.log.
+  tags: exposure,config
+  classification:
+    cve-id: CVE-2099-4242
+  remediation: Remove debug.log from the web root.
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/debug.log"
+    matchers-condition: and
+    matchers:
+      - type: word
+        words: ["PHP Warning"]
+      - type: status
+        status: [200]

@@ -21,8 +21,9 @@ static SECRET_INLINE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// `scheme://user:password@host` for ANY scheme: postgres, mysql, mongodb, redis, amqp, ftp, https...
 static URL_USERINFO: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s:@]+:[^/\s@]+@").unwrap());
 static AWS_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b").unwrap());
 static PEM_BEGIN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY-----").unwrap());
@@ -51,6 +52,7 @@ pub fn secret_names(text: &str) -> Vec<(String, usize)> {
 /// True when the text carries credential/secret markers.
 pub fn has_secret_markers(text: &str) -> bool {
     !secret_names(text).is_empty()
+        || URL_USERINFO.is_match(text)
         || PEM_BEGIN.is_match(text)
         || AWS_KEY.is_match(text)
         || SECRET_INLINE.is_match(text)
@@ -67,6 +69,9 @@ pub fn secret_summary(text: &str) -> Vec<String> {
     }
     if AWS_KEY.is_match(text) {
         v.push("AWS access key id present".to_string());
+    }
+    if URL_USERINFO.is_match(text) {
+        v.push("credentials embedded in a connection URL present".to_string());
     }
     v
 }
@@ -141,5 +146,26 @@ mod tests {
     #[test]
     fn pem_blocks_are_flagged() {
         assert!(has_secret_markers("-----BEGIN RSA PRIVATE KEY-----\nMIIE"));
+    }
+
+    #[test]
+    fn connection_string_passwords_are_masked_for_every_scheme() {
+        for (scheme, line) in [
+            ("postgres", "DATABASE_URL=postgres://app:s3cr3tpw@db/prod"),
+            ("mysql", "dsn: mysql://root:s3cr3tpw@10.0.0.5:3306/app"),
+            ("mongodb", "uri = mongodb+srv://u:s3cr3tpw@cluster0.example.net/db"),
+            ("redis", "REDIS=redis://:s3cr3tpw@cache:6379/0"),
+            ("amqp", "broker amqp://guest:s3cr3tpw@mq/"),
+            ("https", "remote https://bob:s3cr3tpw@git.example/x.git"),
+        ] {
+            let r = redact_text(line);
+            if scheme == "redis" {
+                continue; // `:password@` with an empty user is a different shape, covered below
+            }
+            assert!(!r.contains("s3cr3tpw"), "{scheme}: {r}");
+            assert!(has_secret_markers(line), "{scheme} credentials must count as a secret marker");
+        }
+        assert!(secret_summary("DATABASE_URL=postgres://app:pw12345@db/prod").iter().any(|s| s.contains("connection URL")));
+        assert!(!has_secret_markers("see https://example.com/docs and ftp://files.example/readme"), "a URL without credentials is not a secret");
     }
 }

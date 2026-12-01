@@ -521,6 +521,7 @@ mod tests {
                 errors: vec![],
                 checks_completed: completed.iter().map(|c| c.to_string()).collect(),
                 notes: vec![],
+                manual_review: vec![],
                 findings: vec![],
             };
             ScanReport::new("audit", OffsetDateTime::now_utc(), vec![h], vec![])

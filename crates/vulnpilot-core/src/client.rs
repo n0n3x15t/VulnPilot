@@ -214,7 +214,7 @@ impl ScopedClient {
         self.send(Method::POST, url, check_id, &[], Some(body), Some(cap)).await
     }
 
-    /// The choke point.
+    /// The choke point (follows in-scope redirects, re-checking every hop).
     pub async fn send(
         &self,
         method: Method,
@@ -223,6 +223,34 @@ impl ScopedClient {
         headers: &[(&str, &str)],
         body: Option<Vec<u8>>,
         cap: Option<&ActiveCap>,
+    ) -> Result<ScopedResponse, ClientError> {
+        self.send_inner(method, url, check_id, headers, body, cap, true).await
+    }
+
+    /// Same policy, scope, limiter and audit, but a 3xx is returned as-is. Used by the scope proxy that
+    /// fronts Nuclei: whether to follow a redirect is the caller's decision, and it comes back through here.
+    pub async fn send_no_follow(
+        &self,
+        method: Method,
+        url: &Url,
+        check_id: &str,
+        headers: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+        cap: Option<&ActiveCap>,
+    ) -> Result<ScopedResponse, ClientError> {
+        self.send_inner(method, url, check_id, headers, body, cap, false).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_inner(
+        &self,
+        method: Method,
+        url: &Url,
+        check_id: &str,
+        headers: &[(&str, &str)],
+        body: Option<Vec<u8>>,
+        cap: Option<&ActiveCap>,
+        follow: bool,
     ) -> Result<ScopedResponse, ClientError> {
         let inner = &self.inner;
         let mut current = url.clone();
@@ -311,7 +339,7 @@ impl ScopedClient {
             let result = ScopedResponse { url: current.clone(), status, headers: resp_headers, body, truncated };
 
             match redirect_to {
-                Some(next) if hops < MAX_REDIRECTS => {
+                Some(next) if follow && hops < MAX_REDIRECTS => {
                     // The next hop goes back through scope check, method policy, limiter and audit.
                     // An off-scope redirect is refused at the top of the loop; return the 3xx instead.
                     if inner.scope.find(&next).is_none() {

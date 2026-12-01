@@ -370,7 +370,7 @@ async fn a_kev_finding_blocks_even_at_low_severity() {
     use vulnpilot_core::scanner::HostResult;
     let mut f = vulnpilot_core::Finding::new("c", "t", Severity::Low, vulnpilot_core::Tier::Passive, "h", "/", vulnpilot_core::Evidence::new("r", "n", None), "fix");
     f.kev = true;
-    let host = HostResult { host: "h".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], notes: vec![], findings: vec![f] };
+    let host = HostResult { host: "h".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], notes: vec![], manual_review: vec![], findings: vec![f] };
     let rep = ScanReport::new("passive", time::OffsetDateTime::now_utc(), vec![host], vec![]);
     assert!(rep.has_blocking(), "exit code 2 for CI when anything is exploited in the wild");
 }

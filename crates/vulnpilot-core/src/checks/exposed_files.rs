@@ -172,6 +172,9 @@ impl Check for ExposedFiles {
                 Ok(r) if r.status == 200 => {
                     let body = r.text();
                     if is_telltale(*kind, &body) {
+                        if matches!(kind, Kind::OpenApi | Kind::Health) {
+                            ctx.signal("api");
+                        }
                         findings.push(finding(ctx, &url, *kind, &body, r.status));
                     }
                 }

@@ -447,7 +447,7 @@ mod tests {
     }
 
     fn report() -> ScanReport {
-        let h = HostResult { host: "h.test".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], notes: vec![], findings: vec![] };
+        let h = HostResult { host: "h.test".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], notes: vec![], manual_review: vec![], findings: vec![] };
         ScanReport::new("passive", OffsetDateTime::now_utc(), vec![h], vec![])
     }
 

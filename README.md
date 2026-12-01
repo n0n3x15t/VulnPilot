@@ -4,11 +4,11 @@ A **defensive** external vulnerability scanner for web properties you are author
 It detects common exposure classes, explains the fix, and (in later phases) scores, tracks and re-scans.
 **Detect and advise only. It never exploits.**
 
-> Status: **Phase 3** of 5 done. Scope, ownership proof and the `ScopedClient` choke point (Phase 0);
+> Status: **Phase 4** of 5 done (Phase 5, the desktop app, is described separately once built). Scope, ownership proof and the `ScopedClient` choke point (Phase 0);
 > nine passive checks, scoring with the KEV override and HTML/MD/JSON reports (Phase 1); SQLite history,
 > diffs, Slack alerts and a launchd schedule (Phase 2); dependency audit via OSV, the CISA KEV tracker,
-> `sync`, and the second launchd agent (Phase 3).
-> Not built yet: active checks, Nuclei and ZAP (Phase 4); the Tauri desktop app (Phase 5).
+> `sync`, and the second launchd agent (Phase 3); Nuclei for breadth, four active checks, and a per-host
+> manual-review checklist (Phase 4). ZAP is deliberately not built (see below).
 
 ## Safety rules, enforced in code
 
@@ -184,6 +184,74 @@ Logs go to `~/Library/Logs/vulnpilot/{scan,kev}.{out,err}.log`; scan reports to 
 **launchd jobs do not inherit your shell environment**, so put the Slack webhook in `config.yaml`, not only in an
 exported variable. The minimum interval is 1 hour. `audit` is **not** scheduled by these agents; run it by hand or add
 your own agent.
+
+## Breadth and depth (Phase 4)
+
+### Nuclei (breadth)
+
+Nuclei ships thousands of community templates (CVEs, exposed panels, misconfigurations) updated almost daily, which is how
+the tool stays current without maintaining signatures. `scan` runs it automatically when it is installed
+(`--no-nuclei` to skip); if it is not, the scan says so with a one-line install hint and carries on.
+
+```bash
+brew install nuclei              # or: go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
+vulnpilot-cli sync               # also runs `nuclei -update-templates`
+vulnpilot-cli scan --all         # safe templates on every host
+vulnpilot-cli scan --all --active   # + the active categories, on hosts with active_ok: true
+```
+
+**Nuclei is run THROUGH a scope proxy, so every one of its requests passes the same choke point as everything else.**
+Nuclei makes its own HTTP requests and cannot be handed `ScopedClient`, so it is pointed at a loopback proxy
+(`-proxy`, plus `-proxy-internal`) that forwards each request through `ScopedClient`:
+
+* **scope, rate limit, per-host concurrency, stop flag and audit log** apply to Nuclei traffic (check id `nuclei` / `nuclei-active`);
+* **GET/HEAD/OPTIONS only.** A POST is refused unless the scan is `--active`, the host has `active_ok: true`, and the path is not
+  an auth/admin path (the safe tier is read-only even during an `--active` scan);
+* **targets are generated from `scope.yaml`** as synthetic addresses (`127.77.0.N`), never a user string;
+* a template with a **hard-coded external URL**, an **HTTPS tunnel (`CONNECT`)**, or a **redirect to an off-scope host** is
+  blocked and logged, and nothing is sent to the external host (an off-scope `Location` is neutralised so a redirect-following
+  template comes straight back through the proxy);
+* only `http` templates run (`-type http`); OAST/interactsh, update checks and stdin are disabled;
+* findings are mapped to the real host (never the synthetic address); a CVE in the template becomes the finding's CVE, so the
+  KEV cross-match and scoring work on Nuclei results too, and extracted values are redacted.
+
+These guarantees are tested against the **real Nuclei binary** with fixture templates written to try to escape (and the
+tests were mutation-checked: breaking the proxy makes them fail). Run them with `VULNPILOT_NUCLEI=/path/to/nuclei cargo test`;
+without Nuclei they skip.
+
+**Never run, even with `--active`:** templates tagged `dos`, `intrusive`, `fuzz`, `bruteforce`, `default-login`, `oast`,
+`ssrf`, `rce`, `sqli`, `deserialization`, `upload` or `exploit`. Your spec lets `--active` unlock "intrusive" templates, but
+that conflicts with "never write, brute-force or log in", so they are left out. The safe tier runs `tech`, `exposure`,
+`misconfig`, `config`, `panel`, `token`, `disclosure` and `cve`; the active tier adds `xss`, `lfi`, `ssti`, `redirect`, `crlf`.
+
+Residual risk, stated plainly: Nuclei itself is not sandboxed. The proxy covers everything that goes through Nuclei's HTTP
+client; non-http template types are excluded by `-type http` rather than contained. Expect a scan with Nuclei to be slow at
+the default 5 req/s (thousands of templates); that is the polite rate doing its job.
+
+### Active checks (`--active` AND `active_ok: true`)
+
+| Check | What it does | What it never does |
+|---|---|---|
+| `api-auth-missing` | GETs common admin/API paths with no session; a 200 with a JSON list of records is High | reads values: only field names and a count are reported |
+| `verbose-errors` | GETs malformed query values, and sends **one** deliberately malformed POST to a contact-style form; flags stack traces, DB errors, env dumps, secrets (redacted) | submits a valid message, or POSTs to an auth/admin path |
+| `auth-rate-limit` | a 10-request burst of GETs at the login page; Medium if nothing pushes back | submits credentials; and it says its own limits (low confidence) |
+| `default-cred-advisory` | recognises a login form or a well-known admin panel (Tomcat, Jenkins, Grafana, phpMyAdmin, ...) and advises checking defaults | **tries any login, ever** |
+
+A skipped active check is never counted as completed, so a passive rescan does not mark an earlier active finding "fixed"
+(it is reported as "not re-checked") and the next active scan does not call it new.
+
+### Manual-review checklist
+
+Automated scanning does not reliably find business-logic flaws: privilege escalation by self-registration, mass assignment,
+broken object-level access control. Every host's report therefore ends with a checklist of where a human should look
+(authentication/session handling, role handling, object ownership, multi-step flows), plus items tailored by what the scan
+noticed (sign-up, login, API, GraphQL, upload, checkout, admin, WordPress). A passive `surface-map` check supplies those signals.
+
+### ZAP: not built
+
+You asked for optional ZAP support. I left it out on purpose: ZAP's active scanner works by sending attack payloads with
+POST/PUT/DELETE, which this tool's method policy forbids, and I could not run ZAP here to verify a driver. What is already
+here (the scope proxy) is what a ZAP integration would sit behind, so it can be added once there is a ZAP to test against.
 
 ## Dependency audit (`audit`)
 

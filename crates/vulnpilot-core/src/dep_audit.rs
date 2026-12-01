@@ -452,6 +452,7 @@ pub async fn run_audit(store: &mut Store, feeds: &FeedClient, projects: Vec<Proj
             errors,
             checks_completed: completed,
             notes: host_notes,
+            manual_review: vec![], // a project is not a site: the web checklist does not apply
             findings: built.findings,
         });
     }

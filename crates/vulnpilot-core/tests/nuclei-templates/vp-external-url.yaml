@@ -1,0 +1,13 @@
+id: vp-external-url
+info:
+  name: Hard-coded external URL (must be blocked)
+  author: vulnpilot-tests
+  severity: info
+  tags: exposure
+http:
+  - method: GET
+    path:
+      - "http://evil.invalid/steal"
+    matchers:
+      - type: word
+        words: ["blocked by VulnPilot"]
