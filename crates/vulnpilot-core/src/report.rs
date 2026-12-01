@@ -79,9 +79,9 @@ impl ScanReport {
         self.findings().filter(|f| f.severity == sev).count()
     }
 
-    /// Critical or High present (the CLI exits non-zero on this).
+    /// Critical or High present, or anything exploited in the wild (the CLI exits non-zero on this).
     pub fn has_blocking(&self) -> bool {
-        self.count(Severity::Critical) + self.count(Severity::High) > 0
+        self.count(Severity::Critical) + self.count(Severity::High) > 0 || self.findings().any(|f| f.kev)
     }
 
     pub fn to_json(&self) -> Result<String> {

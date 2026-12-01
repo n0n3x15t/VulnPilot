@@ -4,11 +4,11 @@ A **defensive** external vulnerability scanner for web properties you are author
 It detects common exposure classes, explains the fix, and (in later phases) scores, tracks and re-scans.
 **Detect and advise only. It never exploits.**
 
-> Status: **Phase 2** of 5 done. Scope, ownership proof and the `ScopedClient` choke point (Phase 0);
+> Status: **Phase 3** of 5 done. Scope, ownership proof and the `ScopedClient` choke point (Phase 0);
 > nine passive checks, scoring with the KEV override and HTML/MD/JSON reports (Phase 1); SQLite history,
-> scan-to-scan diffs, Slack alerts and a launchd schedule (Phase 2).
-> Not built yet: OSV dependency audit and the CISA KEV tracker / `sync` / second launchd agent (Phase 3);
-> active checks and Nuclei (Phase 4); the Tauri desktop app (Phase 5).
+> diffs, Slack alerts and a launchd schedule (Phase 2); dependency audit via OSV, the CISA KEV tracker,
+> `sync`, and the second launchd agent (Phase 3).
+> Not built yet: active checks, Nuclei and ZAP (Phase 4); the Tauri desktop app (Phase 5).
 
 ## Safety rules, enforced in code
 
@@ -60,7 +60,7 @@ cargo run -p vulnpilot-cli -- verify example.com   # prints the TXT record to pu
 cargo run -p vulnpilot-cli -- scan --host example.com
 ```
 
-Exit codes: `0` scanned everything, nothing Critical/High; `2` Critical/High found; `3` scan
+Exit codes: `0` scanned everything, nothing Critical/High; `2` Critical/High found **or anything exploited in the wild (KEV)**; `3` scan
 incomplete (a host was skipped, unreachable or stopped, so "no findings" is not "clean"); `1` error.
 
 Local files (set `VULNPILOT_HOME` to relocate them all): tokens in `~/.config/vulnpilot/tokens.json` (0600),
@@ -160,23 +160,101 @@ message is destination-neutral so a `lettre` sink can be added later.
 
 ```bash
 cargo build --release
-./target/release/vulnpilot-cli --scope /path/to/scope.yaml schedule install --interval-hours 24
+./target/release/vulnpilot-cli kev sync      # once, by hand, so the first scheduled check has a catalog
+./target/release/vulnpilot-cli --scope /path/to/scope.yaml schedule install --scan-interval-hours 24 --kev-interval-hours 12
 ```
 
-This writes `~/Library/LaunchAgents/com.vulnpilot.scan.plist` (it does **not** load it). Then:
+This writes two agents under `~/Library/LaunchAgents/` (it does **not** load them):
+
+* `com.vulnpilot.scan.plist` runs `vulnpilot-cli scan --all --report html,json`;
+* `com.vulnpilot.kev.plist` runs `/bin/sh -c "vulnpilot-cli kev sync && vulnpilot-cli kev check"`, so a failed
+  download never produces a stale "all clear".
 
 ```bash
-plutil -lint ~/Library/LaunchAgents/com.vulnpilot.scan.plist
+plutil -lint ~/Library/LaunchAgents/com.vulnpilot.{scan,kev}.plist
 launchctl load   ~/Library/LaunchAgents/com.vulnpilot.scan.plist
-launchctl start  com.vulnpilot.scan      # run once now
+launchctl load   ~/Library/LaunchAgents/com.vulnpilot.kev.plist
+launchctl start  com.vulnpilot.kev       # run once now
 launchctl unload ~/Library/LaunchAgents/com.vulnpilot.scan.plist
+launchctl unload ~/Library/LaunchAgents/com.vulnpilot.kev.plist
 ./target/release/vulnpilot-cli schedule uninstall
 ```
 
-The job runs `scan --all --report html,json`, logs to `~/Library/Logs/vulnpilot/scan.{out,err}.log`, and writes
-reports to `<config dir>/reports`. **launchd jobs do not inherit your shell environment**, so put the Slack webhook
-in `config.yaml`, not only in an exported variable. The minimum interval is 1 hour. The second agent (KEV tracker)
-arrives in Phase 3.
+Logs go to `~/Library/Logs/vulnpilot/{scan,kev}.{out,err}.log`; scan reports to `<config dir>/reports`.
+**launchd jobs do not inherit your shell environment**, so put the Slack webhook in `config.yaml`, not only in an
+exported variable. The minimum interval is 1 hour. `audit` is **not** scheduled by these agents; run it by hand or add
+your own agent.
+
+## Dependency audit (`audit`)
+
+Reads **your own** lockfiles and manifests (no target host, no scan traffic) and asks OSV which packages you
+run are vulnerable, and the public registries which are merely outdated.
+
+```bash
+vulnpilot-cli audit --path ~/code/web --path ~/code/api --report html
+vulnpilot-cli audit --offline          # cached answers only, sends nothing
+vulnpilot-cli audit --refresh          # ignore cache age
+vulnpilot-cli audit --no-outdated      # skip the registry lookups
+```
+
+* **Formats:** `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements*.txt`,
+  `poetry.lock`, `Pipfile.lock`, `Cargo.lock`, `go.sum`, `Gemfile.lock`, `composer.lock`. Where a directory has only a
+  manifest (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Gemfile`, `composer.json`) the declared range is
+  reduced to its lowest allowed version and the finding says so; commit a lockfile for exact answers. A root lockfile
+  covers workspace members. Symlinks are never followed; `node_modules`, `.git`, `target`, `vendor` and virtualenvs are skipped.
+* **Findings:** package, installed version, vulnerable range, the version to upgrade to, every advisory id
+  (GHSA/CVE/RUSTSEC/GO/PYSEC), severity, and a concrete upgrade command. Twin records of the same advisory (a GHSA and a
+  RUSTSEC) are merged. Severity is the advisory's own label, else computed from a CVSS v3.x vector; an advisory that states
+  none (e.g. CVSS v4 only) is treated as **Medium and says so**. **If a linked CVE is in KEV the finding is Critical.**
+* **Outdated:** Info, only for exact versions with no known vulnerability. Private packages (a registry 404) are skipped.
+  Version comparison is numeric and approximate: a pre-release installed next to its own final release is not flagged.
+* **Privacy:** OSV receives `{ecosystem, name, version}` and the registries receive package **names**. Never paths,
+  project names, hostnames or findings. Turn the registry lookups off with `--no-outdated` or `audit_check_outdated: false`.
+* **Cache and outages:** answers are cached (`osv_cache_ttl_hours`, default 24). If OSV is unreachable the cache is used
+  (and its age reported); a package with no cache is reported as **not checked**, and an unchecked run, an unreadable path
+  or an empty directory never marks anything as fixed (exit 3).
+
+Configure default projects in `<config dir>/config.yaml`:
+
+```yaml
+audit_paths: [~/code/web, ~/code/api]
+audit_check_outdated: true
+osv_cache_ttl_hours: 24
+```
+
+Audits are recorded like scans (mode `audit`, one "host" per project, `deps:<project>`), so history, diffs, ages,
+alerts and reports all work the same, and `history` / `report` include them.
+
+## CISA KEV tracker (`kev`, `sync`)
+
+```bash
+vulnpilot-cli kev sync     # download the catalog; report what is new since last time
+vulnpilot-cli kev check    # cross-match against what you run; exits 2 if anything matches
+vulnpilot-cli kev list     # newest first, marking the ones that affect you
+vulnpilot-cli sync         # KEV + EPSS scores + refresh cached OSV answers
+```
+
+* The first `kev sync` is an **initial import** (everything would otherwise be "new"). Later syncs report entries first seen
+  that run, and send a **digest** to Slack even when nothing matches you (`kev_digest: false` in `config.yaml` turns it off).
+  A broken or empty download is refused and changes nothing.
+* **`kev check`** matches the *current* catalog against the latest audit of each project (every CVE alias of every
+  vulnerable package) and the CVEs on each host's latest findings. A CVE added to KEV *after* your last scan still matches,
+  with CISA's due date, required action, ransomware flag, EPSS and the version to upgrade to. A match alerts **once** (urgent,
+  "FIX ASAP"); fixing it clears the record so a regression alerts again. If an audit or scan alert already announced it,
+  `kev check` does not repeat it.
+* **Host-side matching is only as broad as the CVE data the host checks have.** `software-fingerprint` maps components to
+  CVEs from a tiny bundled seed (two Apache entries) plus any `cves` you add to `threat-data.json`, so it will rarely name
+  a KEV CVE for a host. Package-side matching, via OSV, is broad. Nuclei (Phase 4) will widen the host side.
+* EPSS is fetched only for CVEs you actually hold. NVD enrichment is not built (KEV and EPSS carry the ranking).
+  `scan` and `audit` score with the KEV/EPSS data `sync` stored; `threat-data.json` still works for air-gapped use.
+
+Feeds go through one allowlisted client (`FeedClient`), separate from the scan client: only `api.osv.dev`,
+`www.cisa.gov`, `api.first.org` and the six package registries can be contacted, https only, POST only to OSV's
+query endpoints, redirects re-validated, every request audit-logged. They are **not** scan targets and must not appear
+in `scope.yaml`.
+
+**TLS behind a corporate proxy:** feeds and scans trust the platform certificate store (macOS Keychain; `SSL_CERT_FILE`
+on Linux) as well as the bundled roots, so a TLS-inspecting proxy whose CA is installed works.
 
 ## Honest limits
 

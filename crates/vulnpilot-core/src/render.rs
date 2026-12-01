@@ -24,6 +24,11 @@ pub struct HostErrorView {
     pub error: String,
 }
 
+pub struct HostNoteView {
+    pub host: String,
+    pub note: String,
+}
+
 pub struct FindingView {
     pub id: String,
     pub sev_label: &'static str,
@@ -31,6 +36,7 @@ pub struct FindingView {
     pub title: String,
     pub host: String,
     pub endpoint: String,
+    pub location: String,
     pub check_id: String,
     pub tier: &'static str,
     pub score: String,
@@ -46,6 +52,9 @@ pub struct FindingView {
 #[derive(Template)]
 #[template(path = "report.html")]
 pub struct HtmlReport {
+    pub title: &'static str,
+    pub scanned_label: &'static str,
+    pub limits: &'static str,
     pub version: &'static str,
     pub started: String,
     pub finished: String,
@@ -57,7 +66,15 @@ pub struct HtmlReport {
     pub counts: Vec<CountView>,
     pub skipped: Vec<SkippedView>,
     pub host_errors: Vec<HostErrorView>,
+    pub host_notes: Vec<HostNoteView>,
     pub findings: Vec<FindingView>,
+}
+
+const SCAN_LIMITS: &str = "Automated scanning finds broad, known and pattern-detectable problems. It does not reliably find business-logic flaws such as privilege escalation by self-registration, mass assignment or broken object-level access control; those need manual testing. Secret values found during scanning are never reproduced here.";
+const AUDIT_LIMITS: &str = "This audit reports what your lockfiles and manifests say you depend on, matched against public advisory databases (OSV). It cannot tell whether your code actually reaches a vulnerable function, it does not see packages that are vendored or installed outside these files, and advisory data can lag disclosure. Where only a manifest exists, versions are ranges and the lowest allowed version was checked.";
+
+fn is_audit(r: &ScanReport) -> bool {
+    r.mode == "audit"
 }
 
 fn fmt_time(t: OffsetDateTime) -> String {
@@ -82,6 +99,7 @@ fn view(rank: usize, f: &Finding) -> FindingView {
         title: f.title.clone(),
         host: f.host.clone(),
         endpoint: f.endpoint.clone(),
+        location: f.location(),
         check_id: f.check_id.clone(),
         tier: if f.tier == Tier::Active { "active" } else { "passive" },
         score: format!("{:.1}", f.score),
@@ -103,6 +121,9 @@ impl HtmlReport {
             .map(|s| CountView { label: s.label(), class: sev_class(s), n: r.count(s) })
             .collect();
         HtmlReport {
+            title: if is_audit(r) { "Dependency Audit" } else { "External Vulnerability Assessment" },
+            scanned_label: if is_audit(r) { "Projects audited" } else { "Hosts scanned" },
+            limits: if is_audit(r) { AUDIT_LIMITS } else { SCAN_LIMITS },
             version: env!("CARGO_PKG_VERSION"),
             started: fmt_time(r.started_at),
             finished: fmt_time(r.finished_at),
@@ -117,6 +138,11 @@ impl HtmlReport {
                 .hosts
                 .iter()
                 .flat_map(|h| h.errors.iter().map(move |e| HostErrorView { host: h.host.clone(), error: e.clone() }))
+                .collect(),
+            host_notes: r
+                .hosts
+                .iter()
+                .flat_map(|h| h.notes.iter().map(move |n| HostNoteView { host: h.host.clone(), note: n.clone() }))
                 .collect(),
             findings: ranked.iter().enumerate().map(|(i, f)| view(i, f)).collect(),
         }
@@ -158,7 +184,7 @@ fn fenced(body: &str) -> String {
 pub fn to_markdown(r: &ScanReport) -> String {
     let ranked = r.ranked();
     let mut o = String::new();
-    o.push_str("# External Vulnerability Assessment\n\n");
+    o.push_str(&format!("# {}\n\n", if is_audit(r) { "Dependency Audit" } else { "External Vulnerability Assessment" }));
     o.push_str(&format!(
         "VulnPilot {} · {} · started {} · finished {}\n\n",
         env!("CARGO_PKG_VERSION"),
@@ -167,7 +193,11 @@ pub fn to_markdown(r: &ScanReport) -> String {
         fmt_time(r.finished_at)
     ));
     let hosts: Vec<String> = r.hosts.iter().map(|h| format!("`{}`", h.host.replace('`', ""))).collect();
-    o.push_str(&format!("**Hosts scanned:** {}\n\n", if hosts.is_empty() { "none".into() } else { hosts.join(", ") }));
+    o.push_str(&format!(
+        "**{}:** {}\n\n",
+        if is_audit(r) { "Projects audited" } else { "Hosts scanned" },
+        if hosts.is_empty() { "none".into() } else { hosts.join(", ") }
+    ));
 
     let kev = ranked.iter().filter(|f| f.kev).count();
     if kev > 0 {
@@ -182,6 +212,12 @@ pub fn to_markdown(r: &ScanReport) -> String {
     for h in &r.hosts {
         for e in &h.errors {
             o.push_str(&format!("> **Incomplete:** `{}`: {}\n\n", h.host.replace('`', ""), md_escape(e)));
+        }
+    }
+
+    for h in &r.hosts {
+        for n in &h.notes {
+            o.push_str(&format!("> **Note:** `{}`: {}\n\n", h.host.replace('`', ""), md_escape(n)));
         }
     }
 
@@ -203,14 +239,13 @@ pub fn to_markdown(r: &ScanReport) -> String {
     o.push_str("| ID | Severity | Score | Finding | Endpoint |\n|---|---|---|---|---|\n");
     for (i, f) in ranked.iter().enumerate() {
         o.push_str(&format!(
-            "| VP-{:03} | {}{} | {:.1} | {} | {}{} |\n",
+            "| VP-{:03} | {}{} | {:.1} | {} | {} |\n",
             i + 1,
             f.severity.label(),
             if f.kev { " · KEV" } else { "" },
             f.score,
             md_escape(&f.title),
-            md_escape(&f.host),
-            md_escape(&f.endpoint)
+            md_escape(&f.location())
         ));
     }
     o.push_str("\n## Finding details\n\n");
@@ -259,7 +294,7 @@ mod tests {
     }
 
     fn report(findings: Vec<Finding>) -> ScanReport {
-        let host = HostResult { host: "h.test".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], findings };
+        let host = HostResult { host: "h.test".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], notes: vec![], findings };
         ScanReport::new("passive", OffsetDateTime::now_utc(), vec![host], vec![])
     }
 

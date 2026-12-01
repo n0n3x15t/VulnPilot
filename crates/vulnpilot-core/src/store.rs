@@ -16,7 +16,7 @@ use crate::model::{Evidence, Finding, Severity, Tier};
 use crate::report::ScanReport;
 use crate::scope::Scope;
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS scans (
@@ -57,6 +57,63 @@ CREATE TABLE IF NOT EXISTS findings (
 );
 CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id);
 CREATE INDEX IF NOT EXISTS idx_findings_host_check ON findings(scan_host, check_id, scan_id);
+CREATE TABLE IF NOT EXISTS kev_catalog (
+    cve               TEXT PRIMARY KEY,
+    vendor            TEXT,
+    product           TEXT,
+    name              TEXT,
+    short_description TEXT,
+    date_added        TEXT,
+    due_date          TEXT,
+    ransomware        INTEGER NOT NULL DEFAULT 0,
+    required_action   TEXT,
+    first_imported_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS epss (
+    cve        TEXT PRIMARY KEY,
+    score      REAL NOT NULL,
+    percentile REAL,
+    fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS osv_cache (
+    ecosystem  TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    version    TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    vulns_json TEXT NOT NULL,
+    PRIMARY KEY (ecosystem, name, version)
+);
+CREATE TABLE IF NOT EXISTS latest_cache (
+    ecosystem  TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    latest     TEXT,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (ecosystem, name)
+);
+CREATE TABLE IF NOT EXISTS dependencies (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id          INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    project          TEXT NOT NULL,
+    ecosystem        TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    version          TEXT NOT NULL,
+    exact            INTEGER NOT NULL,
+    vulnerable_range TEXT,
+    fixed_version    TEXT,
+    advisory_ids     TEXT NOT NULL,
+    severity         TEXT NOT NULL,
+    kev              INTEGER NOT NULL DEFAULT 0,
+    latest_version   TEXT,
+    outdated         INTEGER NOT NULL DEFAULT 0,
+    source_file      TEXT,
+    first_seen       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_deps_scan ON dependencies(scan_id);
+CREATE TABLE IF NOT EXISTS kev_alerts (
+    key        TEXT PRIMARY KEY,
+    cve        TEXT NOT NULL,
+    alerted_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS hosts (
     host             TEXT PRIMARY KEY,
     exposure         TEXT,
@@ -69,7 +126,7 @@ CREATE TABLE IF NOT EXISTS hosts (
 ";
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 pub struct SavedScan {
@@ -148,6 +205,11 @@ impl Store {
     /// `first_seen` onto recurring findings (mutating `report`, so reports show true ages), computes
     /// the diff, and writes everything. Returns the new scan id and the diff.
     pub fn save_scan(&mut self, report: &mut ScanReport, scope: &Scope) -> Result<SavedScan> {
+        self.save_scan_with(report, Some(scope))
+    }
+
+    /// Like [`Store::save_scan`] but the scope is optional: dependency audits have no scope hosts.
+    pub fn save_scan_with(&mut self, report: &mut ScanReport, scope: Option<&Scope>) -> Result<SavedScan> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO scans (started_at, finished_at, mode, host_count, scoring_note, report_json) VALUES (?1, ?2, ?3, ?4, ?5, '')",
@@ -180,7 +242,11 @@ impl Store {
             for f in &hr.findings {
                 insert_finding(&tx, scan_id, &hr.host, f)?;
             }
-            let entry = scope.find_host(&hr.host);
+            let entry = scope.and_then(|s| s.find_host(&hr.host));
+            // Projects scanned by `audit` (`deps:<name>`) are not scope hosts: keep them out of `hosts`.
+            if entry.is_none() && hr.host.starts_with("deps:") {
+                continue;
+            }
             tx.execute(
                 "INSERT INTO hosts (host, exposure, data_sensitivity, active_ok, last_scan_id, last_scan_at, last_reachable)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -407,6 +473,7 @@ mod tests {
             skipped_checks: vec![],
             errors: vec![],
             checks_completed: completed.iter().map(|s| s.to_string()).collect(),
+            notes: vec![],
             findings,
         }
     }

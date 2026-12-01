@@ -24,6 +24,9 @@ pub struct HostResult {
     /// Checks that ran to completion without a problem. Only these can prove a finding is gone.
     #[serde(default)]
     pub checks_completed: Vec<String>,
+    /// Informational caveats that are not failures (e.g. "versions are ranges: no lockfile").
+    #[serde(default)]
+    pub notes: Vec<String>,
     pub findings: Vec<Finding>,
 }
 
@@ -62,6 +65,7 @@ impl Scanner {
             skipped_checks: vec![],
             errors: vec![],
             checks_completed: vec![],
+            notes: vec![],
             findings: vec![],
         };
 

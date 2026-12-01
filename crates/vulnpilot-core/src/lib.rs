@@ -8,22 +8,32 @@
 
 pub mod alert;
 pub mod audit;
+pub mod config;
+pub mod dep_audit;
 pub mod check;
 pub mod checks;
 pub mod client;
+pub mod deps;
 pub mod diff;
 pub mod dns;
+pub mod epss;
+pub mod feeds;
+pub mod kev;
 pub mod model;
+pub mod osv;
 pub mod ownership;
 pub mod paths;
 pub mod redact;
 pub mod report;
+pub mod registry;
 pub mod render;
 pub mod scanner;
 pub mod schedule;
 pub mod scope;
 pub mod scoring;
 pub mod store;
+pub mod store_feeds;
+pub mod sync;
 pub mod threat;
 pub mod util;
 

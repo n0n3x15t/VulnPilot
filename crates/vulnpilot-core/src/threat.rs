@@ -24,6 +24,11 @@ pub struct KevInfo {
     pub due_date: Option<String>,
     #[serde(default)]
     pub required_action: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// CISA lists known ransomware-campaign use.
+    #[serde(default)]
+    pub ransomware: bool,
 }
 
 /// A vulnerable range of one product: `introduced <= version < fixed`.
@@ -70,6 +75,18 @@ impl ThreatData {
     /// Add seed CVEs that the loaded data does not already have.
     pub fn with_seed(mut self) -> ThreatData {
         for r in ThreatData::seed().cves {
+            if !self.cves.iter().any(|c| c.id == r.id && c.product == r.product) {
+                self.cves.push(r);
+            }
+        }
+        self
+    }
+
+    /// Layer `other` on top: its KEV/EPSS entries win, its CVE records are added.
+    pub fn merge(mut self, other: ThreatData) -> ThreatData {
+        self.kev.extend(other.kev);
+        self.epss.extend(other.epss);
+        for r in other.cves {
             if !self.cves.iter().any(|c| c.id == r.id && c.product == r.product) {
                 self.cves.push(r);
             }

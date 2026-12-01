@@ -115,6 +115,15 @@ impl Finding {
         }
     }
 
+    /// Human-readable place: `example.com/.env` for a URL path, `deps:web npm:lodash@4.17.15 [GHSA-..]` otherwise.
+    pub fn location(&self) -> String {
+        if self.endpoint.starts_with('/') || self.endpoint.starts_with('?') {
+            format!("{}{}", self.host, self.endpoint)
+        } else {
+            format!("{} {}", self.host, self.endpoint)
+        }
+    }
+
     /// Identity used to carry `first_seen` across scans (check + host + endpoint).
     pub fn key(&self) -> String {
         format!("{}|{}|{}", self.check_id, self.host, self.endpoint)
@@ -151,6 +160,15 @@ mod tests {
         let long = "a".repeat(1000);
         let e = Evidence::new("r", "n", Some(&long));
         assert!(e.snippet.unwrap().chars().count() <= MAX_SNIPPET + 1);
+    }
+
+    #[test]
+    fn location_joins_paths_directly_and_other_endpoints_with_a_space() {
+        let ev = Evidence::new("r", "n", None);
+        let a = Finding::new("c", "t", Severity::Low, Tier::Passive, "example.com", "/.env", ev.clone(), "r");
+        let b = Finding::new("c", "t", Severity::Low, Tier::Passive, "deps:web", "npm:lodash@4.17.15 [GHSA-x]", ev, "r");
+        assert_eq!(a.location(), "example.com/.env");
+        assert_eq!(b.location(), "deps:web npm:lodash@4.17.15 [GHSA-x]");
     }
 
     #[test]

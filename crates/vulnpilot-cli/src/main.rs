@@ -1,5 +1,6 @@
 //! `vulnpilot-cli`: headless runner (launchd calls this).
-//! Phase 2: `scan` (now with history, diff and alerts), `history`, `report`, `schedule`, `alert test`, `verify`.
+//! Phase 3: `scan`, `audit` (dependencies via OSV), `kev sync|check|list`, `sync`, `history`, `report`,
+//! `schedule`, `alert test`, `verify`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -12,8 +13,12 @@ use time::format_description::well_known::Rfc3339;
 
 use vulnpilot_core::alert::{self, AlertConfig, AlertMessage};
 use vulnpilot_core::client::{ClientOptions, ScopedClient};
+use vulnpilot_core::config::AuditSettings;
+use vulnpilot_core::dep_audit::{self, AuditOptions, ProjectInput};
+use vulnpilot_core::deps;
 use vulnpilot_core::diff::ScanDiff;
 use vulnpilot_core::dns::SystemDns;
+use vulnpilot_core::feeds::{FeedClient, FeedConfig};
 use vulnpilot_core::model::Severity;
 use vulnpilot_core::ownership::{self, TokenStore};
 use vulnpilot_core::paths;
@@ -24,6 +29,7 @@ use vulnpilot_core::schedule;
 use vulnpilot_core::scope::{HostEntry, Scope};
 use vulnpilot_core::scoring;
 use vulnpilot_core::store::Store;
+use vulnpilot_core::sync;
 use vulnpilot_core::threat::ThreatData;
 
 #[derive(Parser)]
@@ -57,7 +63,7 @@ enum Command {
         /// Report formats to write: json, md, html (comma-separated)
         #[arg(long, value_delimiter = ',', default_value = "json")]
         report: Vec<ReportFormat>,
-        /// Local KEV/EPSS/CVE data file (default: <config dir>/threat-data.json). Optional.
+        /// Extra local KEV/EPSS/CVE data file (default: <config dir>/threat-data.json). Optional.
         #[arg(long)]
         threat_data: Option<PathBuf>,
         /// Directory for reports
@@ -73,6 +79,34 @@ enum Command {
         #[arg(long)]
         no_alert: bool,
     },
+    /// Which packages do I run that are vulnerable (OSV) or outdated? Reads lockfiles; sends only package coordinates to OSV
+    Audit {
+        /// Project directories (default: `audit_paths` in config.yaml). Repeatable.
+        #[arg(long = "path")]
+        paths: Vec<PathBuf>,
+        #[arg(long, value_delimiter = ',', default_value = "json")]
+        report: Vec<ReportFormat>,
+        #[arg(long, default_value = "reports")]
+        out: PathBuf,
+        /// Use cached OSV/registry answers only; send nothing
+        #[arg(long)]
+        offline: bool,
+        /// Ignore cache freshness and ask again
+        #[arg(long)]
+        refresh: bool,
+        /// Do not ask public registries what is newest (sends package names)
+        #[arg(long)]
+        no_outdated: bool,
+        #[arg(long)]
+        no_alert: bool,
+    },
+    /// CISA KEV tracker
+    Kev {
+        #[command(subcommand)]
+        action: KevAction,
+    },
+    /// Refresh everything: KEV catalog, EPSS scores, cached OSV answers
+    Sync,
     /// Print the DNS TXT record that proves you own a host, and check whether it is published
     Verify { host: String },
     /// List past scans, with what changed in each
@@ -83,7 +117,7 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Re-render a stored scan (`latest` or a scan id) to json, md and/or html
+    /// Re-render a stored scan or audit (`latest` or a scan id) to json, md and/or html
     Report {
         /// Scan id, or `latest`
         scan: String,
@@ -92,7 +126,7 @@ enum Command {
         #[arg(long, default_value = "reports")]
         out: PathBuf,
     },
-    /// Install or remove the launchd agent that scans on a schedule (macOS)
+    /// Install or remove the launchd agents (host scans + KEV tracker; macOS)
     Schedule {
         #[command(subcommand)]
         action: ScheduleAction,
@@ -105,20 +139,43 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum KevAction {
+    /// Download the CISA catalog and report what is new since the last sync
+    Sync {
+        /// Do not send the new-entries digest
+        #[arg(long)]
+        no_alert: bool,
+    },
+    /// Cross-match the catalog against what you run (components found by scans + audited packages). Exits 2 if any match
+    Check {
+        #[arg(long)]
+        no_alert: bool,
+    },
+    /// Newest catalog entries first, marking the ones that affect you
+    List {
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand)]
 enum ScheduleAction {
-    /// Write ~/Library/LaunchAgents/com.vulnpilot.scan.plist (does not load it; prints the launchctl commands)
+    /// Write the launchd agents (scan + KEV) to ~/Library/LaunchAgents. Does not load them; prints the launchctl commands
     Install {
-        /// Hours between scans (minimum 1)
-        #[arg(long, default_value_t = 24)]
-        interval_hours: u64,
+        /// Hours between host scans (minimum 1)
+        #[arg(long, alias = "interval-hours", default_value_t = 24)]
+        scan_interval_hours: u64,
+        /// Hours between KEV sync + check (minimum 1)
+        #[arg(long, default_value_t = 12)]
+        kev_interval_hours: u64,
         /// Write to this directory instead of ~/Library/LaunchAgents (required off macOS)
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Print the plist instead of writing it
+        /// Print the plists instead of writing them
         #[arg(long)]
         print: bool,
     },
-    /// Remove the agent file (unload it first with launchctl)
+    /// Remove both agent files (unload them first with launchctl)
     Uninstall {
         #[arg(long)]
         dir: Option<PathBuf>,
@@ -162,6 +219,15 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             let scope = Scope::load(&cli.scope)?;
             scan(scope, ScanArgs { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, db_path }).await
         }
+        Command::Audit { paths: p, report, out, offline, refresh, no_outdated, no_alert } => {
+            audit(&db_path, AuditArgs { paths: p, report, out, offline, refresh, no_outdated, no_alert }).await
+        }
+        Command::Kev { action } => match action {
+            KevAction::Sync { no_alert } => kev_sync(&db_path, no_alert).await,
+            KevAction::Check { no_alert } => kev_check(&db_path, no_alert).await,
+            KevAction::List { limit } => kev_list(&db_path, limit),
+        },
+        Command::Sync => sync_all(&db_path).await,
         Command::History { host, limit } => history(&db_path, host.as_deref(), limit),
         Command::Report { scan, report, out } => report_cmd(&db_path, &scan, &report, &out),
         Command::Schedule { action } => schedule_cmd(action, &cli.scope),
@@ -171,6 +237,14 @@ async fn run(cli: Cli) -> Result<ExitCode> {
 
 fn token_path() -> PathBuf {
     paths::config_dir().join("tokens.json")
+}
+
+fn feed_client() -> Result<FeedClient> {
+    FeedClient::new(FeedConfig { audit_log: Some(paths::audit_log_path()), ..FeedConfig::default() })
+}
+
+fn open_store(db: &Path) -> Result<Store> {
+    Store::open(db).with_context(|| format!("cannot open the history database {}", db.display()))
 }
 
 async fn verify(scope: &Scope, host: &str) -> Result<ExitCode> {
@@ -202,6 +276,8 @@ async fn verify(scope: &Scope, host: &str) -> Result<ExitCode> {
         }
     }
 }
+
+// ---- scan -------------------------------------------------------------------------------------------------
 
 struct ScanArgs {
     all: bool,
@@ -267,9 +343,26 @@ async fn scan(scope: Scope, a: ScanArgs) -> Result<ExitCode> {
         });
     }
 
+    // History store (also the home of the KEV/EPSS data that `sync` fetched). Optional: a problem here is
+    // loud but never blocks the scan itself.
+    let mut store = match Store::open(&a.db_path) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("WARNING: history database unavailable ({e:#}); scanning without history, KEV or EPSS data from `sync`");
+            None
+        }
+    };
+
     let audit_path = a.audit_log.unwrap_or_else(paths::audit_log_path);
     let threat_path = a.threat_data.unwrap_or_else(|| paths::config_dir().join("threat-data.json"));
-    let threat = Arc::new(ThreatData::load(&threat_path)?.with_seed());
+    let mut threat_data = ThreatData::load(&threat_path)?.with_seed();
+    if let Some(s) = &store {
+        match s.threat_data() {
+            Ok(t) => threat_data = threat_data.merge(t),
+            Err(e) => eprintln!("WARNING: could not read KEV/EPSS data from the database: {e:#}"),
+        }
+    }
+    let threat = Arc::new(threat_data);
     let scope_copy = scope.clone();
     let client = ScopedClient::new(
         scope,
@@ -300,12 +393,11 @@ async fn scan(scope: Scope, a: ScanArgs) -> Result<ExitCode> {
     let mut rep = ScanReport::new(mode, started, results, skipped).with_scoring_note(note);
 
     // Record history and diff. This also carries each finding's true `first_seen` into the report.
-    // A history failure is loud but never hides the scan results.
     let diff: Option<ScanDiff> = if rep.hosts.is_empty() {
         eprintln!("nothing was scanned, so nothing was recorded in history");
         None
-    } else {
-        match Store::open(&a.db_path).and_then(|mut s| s.save_scan(&mut rep, &scope_copy)) {
+    } else if let Some(s) = store.as_mut() {
+        match s.save_scan(&mut rep, &scope_copy) {
             Ok(saved) => {
                 println!("history: recorded as scan #{} ({})", saved.id, a.db_path.display());
                 Some(saved.diff)
@@ -315,6 +407,8 @@ async fn scan(scope: Scope, a: ScanArgs) -> Result<ExitCode> {
                 None
             }
         }
+    } else {
+        None
     };
 
     print_summary(&rep);
@@ -322,80 +416,317 @@ async fn scan(scope: Scope, a: ScanArgs) -> Result<ExitCode> {
         print_diff(d);
     }
 
-    std::fs::create_dir_all(&a.out)?;
     let stamp = rep.started_at.format(&Rfc3339).unwrap_or_default().replace(':', "-");
     write_reports(&rep, &a.report, &a.out, &stamp)?;
     println!("audit log: {}", audit_path.display());
 
     if !a.no_alert {
         if let Some(d) = &diff {
-            send_alerts(&rep, d).await;
+            send_scan_alerts(&rep, d, store.as_mut()).await;
         }
     }
 
-    // Exit codes for CI: 2 = Critical/High found; 3 = scan incomplete (a host was skipped, unreachable
-    // or stopped), so "no findings" cannot be mistaken for "clean"; 0 = scanned everything, nothing blocking.
+    // Exit codes for CI: 2 = Critical/High or exploited-in-the-wild found; 3 = scan incomplete (a host was
+    // skipped, unreachable or stopped), so "no findings" cannot be mistaken for "clean"; 0 = all clear.
     let incomplete = !rep.skipped.is_empty()
         || rep.hosts.is_empty()
         || rep.hosts.iter().any(|h| !h.reachable)
         || stop.load(Ordering::Relaxed);
-    Ok(if rep.has_blocking() {
+    Ok(exit_for(&rep, incomplete))
+}
+
+fn exit_for(rep: &ScanReport, incomplete: bool) -> ExitCode {
+    if rep.has_blocking() {
         ExitCode::from(2)
     } else if incomplete {
-        eprintln!("scan incomplete: not every requested host was scanned (exit 3)");
+        eprintln!("incomplete: not everything requested was checked (exit 3)");
         ExitCode::from(3)
     } else {
         ExitCode::SUCCESS
-    })
-}
-
-fn write_reports(rep: &ScanReport, formats: &[ReportFormat], out: &Path, stamp: &str) -> Result<()> {
-    std::fs::create_dir_all(out)?;
-    for f in formats {
-        let (ext, body) = match f {
-            ReportFormat::Json => ("json", rep.to_json()?),
-            ReportFormat::Md => ("md", render::to_markdown(rep)),
-            ReportFormat::Html => ("html", render::to_html(rep)?),
-        };
-        let path = out.join(format!("vulnpilot-scan-{stamp}.{ext}"));
-        std::fs::write(&path, body)?;
-        println!("report: {}", path.display());
     }
-    Ok(())
 }
 
-async fn send_alerts(rep: &ScanReport, diff: &ScanDiff) {
-    let (cfg, warnings) = match AlertConfig::load(&paths::config_file()) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("WARNING: alert settings could not be read, no alert sent: {e:#}");
-            return;
+// ---- audit ------------------------------------------------------------------------------------------------
+
+struct AuditArgs {
+    paths: Vec<PathBuf>,
+    report: Vec<ReportFormat>,
+    out: PathBuf,
+    offline: bool,
+    refresh: bool,
+    no_outdated: bool,
+    no_alert: bool,
+}
+
+/// Project label from a path: its directory name, made unique if two paths share one.
+fn project_labels(paths: &[PathBuf]) -> Vec<String> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    paths
+        .iter()
+        .map(|p| {
+            let base = p.canonicalize().ok().and_then(|c| c.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "project".into());
+            let n = seen.entry(base.clone()).or_insert(0);
+            *n += 1;
+            if *n == 1 { base } else { format!("{base}-{n}") }
+        })
+        .collect()
+}
+
+async fn audit(db: &Path, a: AuditArgs) -> Result<ExitCode> {
+    let settings = AuditSettings::load(&paths::config_file())?;
+    let dirs = if a.paths.is_empty() { settings.paths.clone() } else { a.paths.clone() };
+    if dirs.is_empty() {
+        bail!("no project to audit: pass --path <dir> (repeatable) or set `audit_paths:` in {}", paths::config_file().display());
+    }
+
+    let mut store = open_store(db)?;
+    let mut threat = ThreatData::default();
+    threat = threat.merge(store.threat_data()?).merge(ThreatData::load(&paths::config_dir().join("threat-data.json"))?);
+
+    let labels = project_labels(&dirs);
+    let mut projects = Vec::new();
+    for (dir, label) in dirs.iter().zip(&labels) {
+        match deps::discover(dir) {
+            Ok(found) => {
+                eprintln!("auditing {label}: {} package(s) from {} file(s)", found.packages.len(), found.files.len());
+                projects.push(ProjectInput { label: label.clone(), found });
+            }
+            Err(e) => bail!("cannot audit {}: {e:#}", dir.display()),
         }
-    };
-    for w in warnings {
-        eprintln!("WARNING: {w}");
     }
-    let Some(msg) = alert::build_scan_alert(rep, diff, cfg.min_severity) else { return };
-    let sinks = match alert::sinks_from_config(&cfg) {
+
+    let feeds = feed_client()?;
+    let opts = AuditOptions {
+        offline: a.offline,
+        refresh: a.refresh,
+        check_outdated: settings.check_outdated && !a.no_outdated,
+        cache_ttl_secs: settings.cache_ttl_hours as i64 * 3600,
+    };
+    if !opts.offline {
+        eprintln!("asking OSV about package versions (sends ecosystem, name and version only){}", if opts.check_outdated { " and public registries about package names" } else { "" });
+    }
+
+    let mut outcome = dep_audit::run_audit(&mut store, &feeds, projects, &threat, &opts).await?;
+    let note = scoring::score_hosts_with(None, &threat, &mut outcome.report.hosts);
+    outcome.report.scoring_note = note;
+
+    let saved = dep_audit::save_audit(&mut store, &mut outcome)?;
+    println!("history: recorded as scan #{} ({})", saved.id, db.display());
+    print_summary(&outcome.report);
+    for n in &outcome.notes {
+        println!("note: {n}");
+    }
+    print_diff(&saved.diff);
+
+    let stamp = outcome.report.started_at.format(&Rfc3339).unwrap_or_default().replace(':', "-");
+    write_reports(&outcome.report, &a.report, &a.out, &format!("{stamp}-audit"))?;
+
+    if !a.no_alert {
+        send_scan_alerts(&outcome.report, &saved.diff, Some(&mut store)).await;
+    }
+
+    let incomplete = outcome.unchecked > 0 || outcome.report.hosts.iter().any(|h| !h.reachable || !h.errors.is_empty());
+    Ok(exit_for(&outcome.report, incomplete))
+}
+
+// ---- kev / sync ---------------------------------------------------------------------------------------------
+
+async fn send_message(msg: &AlertMessage, cfg: &AlertConfig) -> bool {
+    let sinks = match alert::sinks_from_config(cfg) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("WARNING: alert not sent: {e:#}");
-            return;
+            return false;
         }
     };
     if sinks.is_empty() {
         eprintln!(
-            "alert: {} new/escalated finding(s) would trigger an alert, but no alert sink is configured \
-             (put `slack_webhook: https://...` in {}, or set VULNPILOT_SLACK_WEBHOOK)",
-            msg.lines.len() + msg.more,
+            "alert: not sent, no alert sink is configured (put `slack_webhook: https://...` in {}, or set VULNPILOT_SLACK_WEBHOOK)",
             paths::config_file().display()
         );
-        return;
+        return false;
     }
-    for (name, result) in alert::dispatch(&sinks, &msg).await {
+    let mut ok = true;
+    for (name, result) in alert::dispatch(&sinks, msg).await {
         match result {
-            Ok(()) => println!("alert: sent to {name}{}", if msg.urgent { " (urgent: exploited in the wild)" } else { "" }),
-            Err(e) => eprintln!("WARNING: alert to {name} failed: {e:#}"),
+            Ok(()) => println!("alert: sent to {name}{}", if msg.urgent { " (urgent)" } else { "" }),
+            Err(e) => {
+                ok = false;
+                eprintln!("WARNING: alert to {name} failed: {e:#}");
+            }
+        }
+    }
+    ok
+}
+
+fn load_alert_config() -> Option<AlertConfig> {
+    match AlertConfig::load(&paths::config_file()) {
+        Ok((cfg, warnings)) => {
+            for w in warnings {
+                eprintln!("WARNING: {w}");
+            }
+            Some(cfg)
+        }
+        Err(e) => {
+            eprintln!("WARNING: alert settings could not be read, no alert sent: {e:#}");
+            None
+        }
+    }
+}
+
+async fn kev_sync(db: &Path, no_alert: bool) -> Result<ExitCode> {
+    let mut store = open_store(db)?;
+    let feeds = feed_client()?;
+    let r = sync::sync_kev(&mut store, &feeds).await.context("KEV sync failed (the stored catalog was not changed)")?;
+    if r.initial_import {
+        println!("KEV: imported {} entries (first sync, so none are treated as new events)", r.total);
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("KEV: {} entries in the catalog, {} new since the last sync", r.total, r.new_entries.len());
+    for e in r.new_entries.iter().take(20) {
+        println!("  + {}  {} {}: {}  (due {})", e.cve, e.vendor, e.product, e.name, e.due_date.as_deref().unwrap_or("-"));
+    }
+    if r.new_entries.len() > 20 {
+        println!("  ... and {} more", r.new_entries.len() - 20);
+    }
+    if !no_alert && !r.new_entries.is_empty() {
+        if let Some(cfg) = load_alert_config() {
+            if cfg.kev_digest {
+                if let Some(msg) = alert::build_kev_digest(&r.new_entries) {
+                    send_message(&msg, &cfg).await;
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn kev_check(db: &Path, no_alert: bool) -> Result<ExitCode> {
+    let mut store = open_store(db)?;
+    if store.kev_count()? == 0 {
+        bail!("the KEV catalog is empty: run `vulnpilot-cli kev sync` first");
+    }
+    let check = sync::kev_check(&mut store)?;
+    if check.matches.is_empty() {
+        println!("KEV: nothing you run is on the CISA exploited-in-the-wild list.");
+        println!("(host-side matches need CVE data from scans; run `audit` for packages and `scan` for hosts so there is something to match.)");
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("KEV: {} CVE(s) on the CISA exploited-in-the-wild list affect what you run. FIX ASAP:\n", check.matches.len());
+    let new_keys: std::collections::BTreeSet<&str> = check.new.iter().map(|m| m.key.as_str()).collect();
+    for m in &check.matches {
+        println!("  {}  {}  ({})  {}", m.cve, m.subject, m.location, if new_keys.contains(m.key.as_str()) { "NEW" } else { "already alerted" });
+        let mut bits = Vec::new();
+        if let Some(d) = &m.info.due_date {
+            bits.push(format!("CISA due {d}"));
+        }
+        if m.info.ransomware {
+            bits.push("used in ransomware campaigns".to_string());
+        }
+        if let Some(f) = &m.fixed_version {
+            bits.push(format!("upgrade to >= {f}"));
+        }
+        if let Some(e) = m.epss {
+            bits.push(format!("EPSS {:.0}%", e * 100.0));
+        }
+        if !bits.is_empty() {
+            println!("      {}", bits.join(" · "));
+        }
+        if let Some(a) = m.info.required_action.as_deref().filter(|a| !a.is_empty()) {
+            println!("      required action: {}", a.chars().take(140).collect::<String>());
+        }
+    }
+
+    if !no_alert && !check.new.is_empty() {
+        if let Some(cfg) = load_alert_config() {
+            let refs: Vec<&_> = check.new.iter().collect();
+            if let Some(msg) = alert::build_kev_match_alert(&refs) {
+                // only remember it as alerted if it was actually delivered, so a missing webhook cannot swallow it
+                if send_message(&msg, &cfg).await {
+                    sync::mark_alerted(&mut store, &check.new)?;
+                }
+            }
+        }
+    }
+    Ok(ExitCode::from(2))
+}
+
+fn kev_list(db: &Path, limit: usize) -> Result<ExitCode> {
+    if !db.exists() {
+        println!("no KEV data yet: run `vulnpilot-cli kev sync`.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut store = open_store(db)?;
+    let entries = store.kev_entries(limit)?;
+    if entries.is_empty() {
+        println!("the KEV catalog is empty: run `vulnpilot-cli kev sync`.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mine: std::collections::BTreeSet<String> = sync::kev_check(&mut store)?.matches.into_iter().map(|m| m.cve).collect();
+    println!("{} entries in the catalog; newest {}:\n", store.kev_count()?, entries.len());
+    for e in entries {
+        let flag = if mine.contains(&e.cve) { "  <- AFFECTS YOU: fix ASAP" } else { "" };
+        println!("  {}  {}  {} {}: {}{flag}", e.date_added.as_deref().unwrap_or("----------"), e.cve, e.vendor, e.product, e.name);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn sync_all(db: &Path) -> Result<ExitCode> {
+    let mut store = open_store(db)?;
+    let feeds = feed_client()?;
+    let mut failed = false;
+
+    match sync::sync_kev(&mut store, &feeds).await {
+        Ok(r) if r.initial_import => println!("KEV   ok: imported {} entries", r.total),
+        Ok(r) => println!("KEV   ok: {} entries, {} new", r.total, r.new_entries.len()),
+        Err(e) => {
+            failed = true;
+            eprintln!("KEV   FAILED: {e:#}");
+        }
+    }
+    match sync::sync_epss(&mut store, &feeds).await {
+        Ok(0) => println!("EPSS  ok: nothing to look up yet (no CVEs in findings or audits)"),
+        Ok(n) => println!("EPSS  ok: {n} score(s) refreshed"),
+        Err(e) => {
+            failed = true;
+            eprintln!("EPSS  FAILED: {e:#}");
+        }
+    }
+    match sync::refresh_osv(&mut store, &feeds).await {
+        Ok(r) if r.requested == 0 => println!("OSV   ok: no cached package answers yet (run `audit` first)"),
+        Ok(r) => {
+            println!("OSV   {}: {}/{} cached package version(s) refreshed", if r.refreshed == r.requested { "ok" } else { "PARTIAL" }, r.refreshed, r.requested);
+            failed |= r.refreshed < r.requested;
+            for n in r.notes {
+                eprintln!("      {n}");
+            }
+        }
+        Err(e) => {
+            failed = true;
+            eprintln!("OSV   FAILED: {e:#}");
+        }
+    }
+    println!("Nuclei templates: not part of Phase 3 (arrives with Nuclei in Phase 4).");
+    Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
+}
+
+// ---- alerts / reports / history ---------------------------------------------------------------------------
+
+async fn send_scan_alerts(rep: &ScanReport, diff: &ScanDiff, store: Option<&mut Store>) {
+    let Some(cfg) = load_alert_config() else { return };
+    let Some(msg) = alert::build_scan_alert(rep, diff, cfg.min_severity) else { return };
+    if send_message(&msg, &cfg).await {
+        // This alert already announced any exploited-in-the-wild findings: `kev check` must not repeat them.
+        if let Some(store) = store {
+            let kev: Vec<&vulnpilot_core::Finding> = diff
+                .new_findings()
+                .into_iter()
+                .chain(diff.escalations().into_iter().map(|e| &e.finding))
+                .filter(|f| f.kev)
+                .collect();
+            if let Err(e) = sync::mark_findings_alerted(store, &kev) {
+                eprintln!("WARNING: could not record which KEV findings were alerted: {e:#}");
+            }
         }
     }
 }
@@ -421,6 +752,21 @@ async fn alert_test() -> Result<ExitCode> {
         }
     }
     Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+fn write_reports(rep: &ScanReport, formats: &[ReportFormat], out: &Path, stamp: &str) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    for f in formats {
+        let (ext, body) = match f {
+            ReportFormat::Json => ("json", rep.to_json()?),
+            ReportFormat::Md => ("md", render::to_markdown(rep)),
+            ReportFormat::Html => ("html", render::to_html(rep)?),
+        };
+        let path = out.join(format!("vulnpilot-scan-{stamp}.{ext}"));
+        std::fs::write(&path, body)?;
+        println!("report: {}", path.display());
+    }
+    Ok(())
 }
 
 fn history(db: &Path, host: Option<&str>, limit: usize) -> Result<ExitCode> {
@@ -468,9 +814,9 @@ fn report_cmd(db: &Path, scan: &str, formats: &[ReportFormat], out: &Path) -> Re
 
 fn schedule_cmd(action: ScheduleAction, scope_path: &Path) -> Result<ExitCode> {
     match action {
-        ScheduleAction::Install { interval_hours, dir, print } => {
+        ScheduleAction::Install { scan_interval_hours, kev_interval_hours, dir, print } => {
             if dir.is_none() && !cfg!(target_os = "macos") && !print {
-                bail!("launchd is macOS only. Use --print to preview the agent, or --dir <folder> to write it elsewhere.");
+                bail!("launchd is macOS only. Use --print to preview the agents, or --dir <folder> to write them elsewhere.");
             }
             // Fail early on a bad scope file rather than at 3am.
             Scope::load(scope_path)?;
@@ -481,32 +827,46 @@ fn schedule_cmd(action: ScheduleAction, scope_path: &Path) -> Result<ExitCode> {
             }
             let reports = paths::reports_dir();
             let reports = if reports.is_absolute() { reports } else { std::env::current_dir()?.join(reports) };
-            let spec = schedule::scan_agent(&exe, &scope_abs, interval_hours, &reports, &paths::log_dir(), std::env::var("VULNPILOT_HOME").ok())?;
+            let home = std::env::var("VULNPILOT_HOME").ok();
+            let scan = schedule::scan_agent(&exe, &scope_abs, scan_interval_hours, &reports, &paths::log_dir(), home.clone())?;
+            let kev = schedule::kev_agent(&exe, kev_interval_hours, &paths::log_dir(), home)?;
             if print {
-                print!("{}", schedule::render_plist(&spec));
+                print!("{}", schedule::render_plist(&scan));
+                println!("\n<!-- ======================= second agent ======================= -->\n");
+                print!("{}", schedule::render_plist(&kev));
                 return Ok(ExitCode::SUCCESS);
             }
             let dir = dir.unwrap_or_else(schedule::launch_agents_dir);
-            let path = schedule::install(&dir, &spec)?;
-            println!("wrote {}", path.display());
-            println!("  runs: vulnpilot-cli scan --all every {interval_hours}h; reports in {}; logs in {}", reports.display(), paths::log_dir().display());
-            println!("\nThe agent is written but NOT loaded. To start it:\n");
-            println!("  plutil -lint {}", path.display());
-            println!("  launchctl load {}", path.display());
-            println!("\nRun it once right now:   launchctl start {}", schedule::SCAN_LABEL);
-            println!("Stop it:                 launchctl unload {}", path.display());
+            let scan_path = schedule::install(&dir, &scan)?;
+            let kev_path = schedule::install(&dir, &kev)?;
+            println!("wrote {}\n  runs: vulnpilot-cli scan --all every {scan_interval_hours}h; reports in {}", scan_path.display(), reports.display());
+            println!("wrote {}\n  runs: vulnpilot-cli kev sync && kev check every {kev_interval_hours}h", kev_path.display());
+            println!("logs in {}", paths::log_dir().display());
+            println!("\nThe agents are written but NOT loaded. To start them:\n");
+            for p in [&scan_path, &kev_path] {
+                println!("  plutil -lint {}", p.display());
+                println!("  launchctl load {}", p.display());
+            }
+            println!("\nRun one right now:   launchctl start {}   (or {})", schedule::SCAN_LABEL, schedule::KEV_LABEL);
+            println!("Stop them:");
+            for p in [&scan_path, &kev_path] {
+                println!("  launchctl unload {}", p.display());
+            }
             println!("\nScheduled jobs do not see your shell environment: put `slack_webhook:` in {} (chmod 600), not just an exported variable.", paths::config_file().display());
+            println!("Run `vulnpilot-cli kev sync` once by hand first, so the first scheduled check has a catalog to compare with.");
             Ok(ExitCode::SUCCESS)
         }
         ScheduleAction::Uninstall { dir } => {
             let dir = dir.unwrap_or_else(schedule::launch_agents_dir);
-            let plist = schedule::plist_path(&dir, schedule::SCAN_LABEL);
-            if plist.exists() {
-                println!("If it is loaded, unload it first:  launchctl unload {}", plist.display());
-            }
-            match schedule::uninstall(&dir, schedule::SCAN_LABEL)? {
-                Some(p) => println!("removed {}", p.display()),
-                None => println!("nothing to remove: {} is not installed", plist.display()),
+            for label in [schedule::SCAN_LABEL, schedule::KEV_LABEL] {
+                let plist = schedule::plist_path(&dir, label);
+                if plist.exists() {
+                    println!("If it is loaded, unload it first:  launchctl unload {}", plist.display());
+                }
+                match schedule::uninstall(&dir, label)? {
+                    Some(p) => println!("removed {}", p.display()),
+                    None => println!("nothing to remove: {} is not installed", plist.display()),
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -518,7 +878,7 @@ fn print_summary(rep: &ScanReport) {
     for h in &rep.hosts {
         println!("{}", h.host);
         if !h.reachable {
-            println!("  UNREACHABLE: {}", h.errors.join("; "));
+            println!("  UNREACHABLE / NOT ASSESSED: {}", h.errors.join("; "));
             continue;
         }
         let fs = scoring::rank(h.findings.iter());
@@ -531,6 +891,9 @@ fn print_summary(rep: &ScanReport) {
         }
         for s in &h.skipped_checks {
             println!("  skipped: {s}");
+        }
+        for n in &h.notes {
+            println!("  note: {n}");
         }
         for e in &h.errors {
             println!("  incomplete: {e}");
@@ -561,7 +924,7 @@ fn print_diff(d: &ScanDiff) {
     );
     for h in &d.hosts {
         if !h.assessed {
-            println!("  {}: not assessed (unreachable), nothing compared", h.host);
+            println!("  {}: not assessed (unreachable or nothing to check), nothing compared", h.host);
             continue;
         }
         if h.first_scan {

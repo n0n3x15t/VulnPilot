@@ -1,12 +1,17 @@
-//! launchd scheduling (no daemon). `schedule install` writes a LaunchAgent that runs
-//! `vulnpilot-cli scan --all` on an interval; the GUI does not need to be open. Phase 3 adds the second
-//! agent (KEV tracker). The agent is only WRITTEN here: loading it is the user's `launchctl` command.
+//! launchd scheduling (no daemon). `schedule install` writes two LaunchAgents; the GUI does not need to be
+//! open for either:
+//! * `com.vulnpilot.scan`: `vulnpilot-cli scan --all` on the host-scan interval;
+//! * `com.vulnpilot.kev`: `vulnpilot-cli kev sync && vulnpilot-cli kev check`, more often, so a newly
+//!   exploited CVE that affects you surfaces fast.
+//!
+//! Agents are only WRITTEN here: loading them is the user's `launchctl` command.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
 pub const SCAN_LABEL: &str = "com.vulnpilot.scan";
+pub const KEV_LABEL: &str = "com.vulnpilot.kev";
 pub const MIN_INTERVAL_HOURS: u64 = 1;
 
 #[derive(Debug, Clone)]
@@ -95,6 +100,33 @@ pub fn scan_agent(exe: &Path, scope: &Path, interval_hours: u64, reports_dir: &P
         interval_secs: interval_hours * 3600,
         stdout: log_dir.join("scan.out.log"),
         stderr: log_dir.join("scan.err.log"),
+        vulnpilot_home: home,
+    })
+}
+
+/// POSIX single-quoting, so an executable path with spaces or quotes survives `sh -c`.
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The KEV tracker agent. launchd cannot chain commands itself, so it runs `/bin/sh -c "<cli> kev sync && <cli> kev check"`
+/// (`check` only runs if `sync` succeeded, so a failed download never produces a stale "all clear").
+pub fn kev_agent(exe: &Path, interval_hours: u64, log_dir: &Path, home: Option<String>) -> Result<AgentSpec> {
+    if interval_hours < MIN_INTERVAL_HOURS {
+        bail!("KEV interval must be at least {MIN_INTERVAL_HOURS} hour");
+    }
+    for (what, p) in [("executable", exe), ("log directory", log_dir)] {
+        if !p.is_absolute() {
+            bail!("launchd needs an absolute path for the {what}: {}", p.display());
+        }
+    }
+    let q = shell_quote(&exe.to_string_lossy());
+    Ok(AgentSpec {
+        label: KEV_LABEL.to_string(),
+        program_args: vec!["/bin/sh".into(), "-c".into(), format!("{q} kev sync && {q} kev check")],
+        interval_secs: interval_hours * 3600,
+        stdout: log_dir.join("kev.out.log"),
+        stderr: log_dir.join("kev.err.log"),
         vulnpilot_home: home,
     })
 }
@@ -191,5 +223,40 @@ mod tests {
         assert_eq!(uninstall(&dir.join("LaunchAgents"), SCAN_LABEL).unwrap(), Some(path.clone()));
         assert!(!path.exists());
         assert_eq!(uninstall(&dir.join("LaunchAgents"), SCAN_LABEL).unwrap(), None);
+    }
+
+    #[test]
+    fn shell_quoting_survives_spaces_and_quotes() {
+        assert_eq!(shell_quote("/Users/me/My Apps/vp"), "'/Users/me/My Apps/vp'");
+        assert_eq!(shell_quote("/a'b"), "'/a'\\''b'");
+        assert_eq!(shell_quote("/x; rm -rf ~"), "'/x; rm -rf ~'", "metacharacters stay inert inside the quotes");
+    }
+
+    #[test]
+    fn kev_agent_chains_sync_then_check_in_a_shell() {
+        let s = kev_agent(Path::new("/opt/my vp/vulnpilot-cli"), 12, Path::new("/logs"), None).unwrap();
+        assert_eq!(s.label, "com.vulnpilot.kev");
+        assert_eq!(&s.program_args[..2], &["/bin/sh".to_string(), "-c".to_string()]);
+        assert_eq!(s.program_args[2], "'/opt/my vp/vulnpilot-cli' kev sync && '/opt/my vp/vulnpilot-cli' kev check");
+        assert_eq!(s.interval_secs, 12 * 3600);
+        let p = render_plist(&s);
+        assert!(p.contains("<string>/bin/sh</string>") && p.contains("kev sync &amp;&amp;"), "&& must be XML-escaped:\n{p}");
+        assert!(p.contains("/logs/kev.out.log") && p.contains("/logs/kev.err.log"));
+        assert!(kev_agent(Path::new("/x"), 0, Path::new("/l"), None).is_err());
+        assert!(kev_agent(Path::new("rel"), 1, Path::new("/l"), None).is_err());
+    }
+
+    #[test]
+    fn both_agents_install_side_by_side_and_uninstall_independently() {
+        let dir = std::env::temp_dir().join(format!("vp-la2-{}-{}", std::process::id(), rand::random::<u32>()));
+        let la = dir.join("LaunchAgents");
+        let logs = dir.join("logs");
+        let scan = scan_agent(Path::new("/opt/vp"), Path::new("/s.yaml"), 24, Path::new("/r"), &logs, None).unwrap();
+        let kev = kev_agent(Path::new("/opt/vp"), 12, &logs, None).unwrap();
+        let (a, b) = (install(&la, &scan).unwrap(), install(&la, &kev).unwrap());
+        assert_ne!(a, b);
+        assert!(a.ends_with("com.vulnpilot.scan.plist") && b.ends_with("com.vulnpilot.kev.plist"));
+        assert_eq!(uninstall(&la, KEV_LABEL).unwrap(), Some(b));
+        assert!(a.exists(), "removing one agent leaves the other");
     }
 }

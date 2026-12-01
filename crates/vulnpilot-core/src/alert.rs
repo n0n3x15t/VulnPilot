@@ -17,9 +17,11 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::diff::ScanDiff;
+use crate::kev::KevEntry;
 use crate::model::{Finding, Severity};
 use crate::report::ScanReport;
 use crate::scoring;
+use crate::store_feeds::KevMatch;
 
 const MAX_LINES: usize = 15;
 const MAX_TEXT: usize = 160;
@@ -30,6 +32,8 @@ const MAX_TEXT: usize = 160;
 pub struct AlertConfig {
     pub slack_webhook: Option<String>,
     pub min_severity: Severity,
+    /// Also send a plain "new KEV entries" digest after a `kev sync`, even if nothing matches you.
+    pub kev_digest: bool,
 }
 
 impl std::fmt::Debug for AlertConfig {
@@ -37,6 +41,7 @@ impl std::fmt::Debug for AlertConfig {
         f.debug_struct("AlertConfig")
             .field("slack_webhook", &self.slack_webhook.as_ref().map(|_| "[redacted]"))
             .field("min_severity", &self.min_severity)
+            .field("kev_digest", &self.kev_digest)
             .finish()
     }
 }
@@ -47,11 +52,13 @@ struct FileConfig {
     slack_webhook: Option<String>,
     #[serde(default)]
     alert_min_severity: Option<Severity>,
+    #[serde(default)]
+    kev_digest: Option<bool>,
 }
 
 impl AlertConfig {
     pub fn disabled() -> Self {
-        AlertConfig { slack_webhook: None, min_severity: Severity::Low }
+        AlertConfig { slack_webhook: None, min_severity: Severity::Low, kev_digest: true }
     }
 
     /// Read `config.yaml` (optional), then let `VULNPILOT_SLACK_WEBHOOK` / `VULNPILOT_ALERT_MIN_SEVERITY`
@@ -83,7 +90,7 @@ impl AlertConfig {
                 .map_err(|_| anyhow!("VULNPILOT_ALERT_MIN_SEVERITY must be one of info, low, medium, high, critical"))?,
             None => file.alert_min_severity.unwrap_or(Severity::Low),
         };
-        Ok((AlertConfig { slack_webhook, min_severity }, warnings))
+        Ok((AlertConfig { slack_webhook, min_severity, kev_digest: file.kev_digest.unwrap_or(true) }, warnings))
     }
 }
 
@@ -91,12 +98,13 @@ impl AlertConfig {
 
 #[derive(Debug, Clone)]
 pub struct AlertLine {
-    pub severity: Severity,
-    pub kev: bool,
-    pub escalated_from: Option<Severity>,
+    /// Short labels, most important first: `["Critical", "KEV", "up from Low"]`.
+    pub tags: Vec<String>,
     pub title: String,
     pub location: String,
-    pub score: f32,
+    /// An extra line (KEV due date and required action, ...).
+    pub detail: Option<String>,
+    pub score: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -122,14 +130,14 @@ fn clip(s: &str) -> String {
 }
 
 fn line_for(f: &Finding, from: Option<Severity>) -> AlertLine {
-    AlertLine {
-        severity: f.severity,
-        kev: f.kev,
-        escalated_from: from,
-        title: clip(&f.title),
-        location: clip(&format!("{}{}", f.host, f.endpoint)),
-        score: f.score,
+    let mut tags = vec![f.severity.label().to_string()];
+    if f.kev {
+        tags.push("KEV".into());
     }
+    if let Some(from) = from {
+        tags.push(format!("up from {}", from.label()));
+    }
+    AlertLine { tags, title: clip(&f.title), location: clip(&f.location()), detail: None, score: Some(f.score) }
 }
 
 /// `None` when nothing is new or escalated at or above `min` (KEV items always count).
@@ -165,12 +173,13 @@ pub fn build_scan_alert(report: &ScanReport, diff: &ScanDiff, min: Severity) -> 
     if n_esc > 0 {
         parts.push(format!("{n_esc} escalated"));
     }
+    let who = if report.mode == "audit" { "VulnPilot dependency audit" } else { "VulnPilot" };
     let headline = if urgent {
         format!("FIX ASAP: {kev_n} exploited-in-the-wild finding(s) ({})", parts.join(", "))
     } else if first_scan {
-        format!("VulnPilot baseline scan: {} finding(s) to review", parts.join(", "))
+        format!("{who} baseline: {} finding(s) to review", parts.join(", "))
     } else {
-        format!("VulnPilot: {} finding(s)", parts.join(", "))
+        format!("{who}: {} finding(s)", parts.join(", "))
     };
 
     let more = items.len().saturating_sub(MAX_LINES);
@@ -191,12 +200,11 @@ impl AlertMessage {
             urgent: false,
             headline: "VulnPilot test alert".into(),
             lines: vec![AlertLine {
-                severity: Severity::Info,
-                kev: false,
-                escalated_from: None,
+                tags: vec!["Info".into()],
                 title: "If you can read this, alerts are working.".into(),
                 location: "vulnpilot-cli alert test".into(),
-                score: 0.0,
+                detail: None,
+                score: None,
             }],
             more: 0,
             footer: "No scan data was sent.".into(),
@@ -207,15 +215,11 @@ impl AlertMessage {
     pub fn to_plain(&self) -> String {
         let mut s = format!("{}\n\n", self.headline);
         for l in &self.lines {
-            s.push_str(&format!(
-                "- [{}{}{}] {} ({}, score {:.1})\n",
-                l.severity.label(),
-                if l.kev { ", KEV" } else { "" },
-                l.escalated_from.map(|f| format!(", escalated from {}", f.label())).unwrap_or_default(),
-                l.title,
-                l.location,
-                l.score
-            ));
+            s.push_str(&format!("- [{}] {} ({}{})", l.tags.join(", "), l.title, l.location, l.score.map(|x| format!(", score {x:.1}")).unwrap_or_default()));
+            if let Some(d) = &l.detail {
+                s.push_str(&format!("\n    {d}"));
+            }
+            s.push('\n');
         }
         if self.more > 0 {
             s.push_str(&format!("... and {} more\n", self.more));
@@ -223,6 +227,79 @@ impl AlertMessage {
         s.push_str(&format!("\n{}\n", self.footer));
         s
     }
+}
+
+// ---- KEV alerts -----------------------------------------------------------------------------------
+
+/// Always urgent: a CVE on the CISA KEV list affects something you run.
+pub fn build_kev_match_alert(matches: &[&KevMatch]) -> Option<AlertMessage> {
+    if matches.is_empty() {
+        return None;
+    }
+    let headline = if let [m] = matches {
+        format!("FIX ASAP: {} is exploited in the wild and affects {} ({})", m.cve, clip(&m.subject), clip(&m.location))
+    } else {
+        format!("FIX ASAP: {} exploited-in-the-wild CVEs affect what you run", matches.len())
+    };
+    let lines = matches
+        .iter()
+        .take(MAX_LINES)
+        .map(|m| {
+            let mut tags = vec!["KEV".to_string()];
+            if m.info.ransomware {
+                tags.push("ransomware campaigns".into());
+            }
+            let mut detail = Vec::new();
+            if let Some(d) = &m.info.due_date {
+                detail.push(format!("CISA due date {d}"));
+            }
+            if let Some(f) = &m.fixed_version {
+                detail.push(format!("upgrade to >= {f}"));
+            }
+            if let Some(a) = m.info.required_action.as_deref().filter(|a| !a.is_empty()) {
+                detail.push(clip(a));
+            }
+            AlertLine {
+                tags,
+                title: format!("{} · {}", m.cve, clip(&m.subject)),
+                location: clip(&m.location),
+                detail: (!detail.is_empty()).then(|| detail.join(" · ")),
+                score: None,
+            }
+        })
+        .collect();
+    Some(AlertMessage {
+        urgent: true,
+        headline,
+        lines,
+        more: matches.len().saturating_sub(MAX_LINES),
+        footer: "Source: CISA Known Exploited Vulnerabilities catalog. Due dates are CISA's.".into(),
+    })
+}
+
+/// Plain awareness digest of entries first imported by this `kev sync` (even if none affect you).
+pub fn build_kev_digest(new_entries: &[KevEntry]) -> Option<AlertMessage> {
+    if new_entries.is_empty() {
+        return None;
+    }
+    let lines = new_entries
+        .iter()
+        .take(MAX_LINES)
+        .map(|e| AlertLine {
+            tags: vec!["New KEV".into()],
+            title: format!("{} · {} {}: {}", e.cve, clip(&e.vendor), clip(&e.product), clip(&e.name)),
+            location: e.date_added.as_deref().map(|d| format!("added {d}")).unwrap_or_default(),
+            detail: e.due_date.as_deref().map(|d| format!("CISA due date {d}")),
+            score: None,
+        })
+        .collect();
+    Some(AlertMessage {
+        urgent: false,
+        headline: format!("CISA KEV: {} new exploited-in-the-wild CVE(s) added", new_entries.len()),
+        lines,
+        more: new_entries.len().saturating_sub(MAX_LINES),
+        footer: "Digest only. Anything that affects software you run is sent separately as FIX ASAP.".into(),
+    })
 }
 
 // ---- slack ----------------------------------------------------------------------------------------
@@ -235,24 +312,31 @@ pub fn slack_escape(s: &str) -> String {
 pub fn slack_payload(m: &AlertMessage) -> serde_json::Value {
     let mut body = String::new();
     for l in &m.lines {
-        let mut tags = format!("*{}*", l.severity.label());
-        if l.kev {
-            tags.push_str(" · *KEV*");
-        }
-        if let Some(from) = l.escalated_from {
-            tags.push_str(&format!(" · up from {}", from.label()));
+        let mut tags = String::new();
+        for (i, t) in l.tags.iter().enumerate() {
+            let t = slack_escape(t);
+            match (i, t.as_str()) {
+                (0, _) => tags.push_str(&format!("*{t}*")),
+                (_, "KEV") => tags.push_str(" · *KEV*"),
+                _ => tags.push_str(&format!(" · {t}")),
+            }
         }
         body.push_str(&format!(
-            "• {tags}: {} — `{}` (score {:.1})\n",
+            "• {tags}: {} — `{}`{}\n",
             slack_escape(&l.title),
             slack_escape(&l.location).replace('`', "'"),
-            l.score
+            l.score.map(|x| format!(" (score {x:.1})")).unwrap_or_default()
         ));
+        if let Some(d) = &l.detail {
+            body.push_str(&format!("    _{}_\n", slack_escape(d)));
+        }
     }
     if m.more > 0 {
         body.push_str(&format!("_…and {} more_\n", m.more));
     }
-    let header: String = m.headline.chars().take(150).collect();
+    // `plain_text` is not parsed for mentions, but the headline carries untrusted text, so do not rely on
+    // that: swap angle brackets for look-alikes.
+    let header: String = m.headline.chars().take(150).map(|c| match c { '<' => '‹', '>' => '›', c => c }).collect();
     serde_json::json!({
         "text": slack_escape(&m.headline),
         "blocks": [
@@ -363,7 +447,7 @@ mod tests {
     }
 
     fn report() -> ScanReport {
-        let h = HostResult { host: "h.test".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], findings: vec![] };
+        let h = HostResult { host: "h.test".into(), reachable: true, skipped_checks: vec![], errors: vec![], checks_completed: vec![], notes: vec![], findings: vec![] };
         ScanReport::new("passive", OffsetDateTime::now_utc(), vec![h], vec![])
     }
 
@@ -403,9 +487,9 @@ mod tests {
     fn escalations_alert_and_say_where_they_came_from() {
         let esc = Escalation { finding: f("worse", Severity::High, 7.5, false), from: Severity::Low, became_kev: false };
         let m = build_scan_alert(&report(), &diff(vec![], vec![esc], false), Severity::Low).unwrap();
-        assert_eq!(m.lines[0].escalated_from, Some(Severity::Low));
+        assert!(m.lines[0].tags.contains(&"up from Low".to_string()));
         assert!(m.headline.contains("1 escalated"));
-        assert!(m.to_plain().contains("escalated from Low"));
+        assert!(m.to_plain().contains("up from Low"));
     }
 
     #[test]
@@ -455,7 +539,7 @@ mod tests {
 
     #[test]
     fn config_debug_redacts_the_webhook() {
-        let c = AlertConfig { slack_webhook: Some("https://hooks.slack.com/services/SECRET".into()), min_severity: Severity::Low };
+        let c = AlertConfig { slack_webhook: Some("https://hooks.slack.com/services/SECRET".into()), min_severity: Severity::Low, kev_digest: true };
         let s = format!("{c:?}");
         assert!(!s.contains("SECRET") && s.contains("redacted"));
         assert!(!format!("{:?}", SlackSink::new("https://hooks.slack.com/services/SECRET").unwrap()).contains("SECRET"));
@@ -479,5 +563,78 @@ mod tests {
         }
         std::fs::write(&p, "alert_min_severity: nonsense\n").unwrap();
         assert!(AlertConfig::load(&p).is_err());
+    }
+
+    // ---- KEV alerts ----
+
+    fn kev_match(cve: &str, subject: &str, due: Option<&str>, fixed: Option<&str>, ransomware: bool) -> KevMatch {
+        KevMatch {
+            cve: cve.into(),
+            kind: crate::store_feeds::MatchKind::Package,
+            subject: subject.into(),
+            location: "project web".into(),
+            fixed_version: fixed.map(String::from),
+            info: crate::threat::KevInfo { due_date: due.map(String::from), required_action: Some("Apply updates per vendor instructions.".into()), ransomware, ..Default::default() },
+            epss: None,
+            key: format!("pkg|{cve}"),
+        }
+    }
+
+    #[test]
+    fn a_single_kev_match_is_urgent_and_names_cve_subject_due_date_and_fix() {
+        let m = kev_match("CVE-2099-0001", "npm lodash 4.17.15", Some("2026-12-15"), Some("4.17.21"), false);
+        let msg = build_kev_match_alert(&[&m]).unwrap();
+        assert!(msg.urgent);
+        assert_eq!(msg.headline, "FIX ASAP: CVE-2099-0001 is exploited in the wild and affects npm lodash 4.17.15 (project web)");
+        let d = msg.lines[0].detail.as_deref().unwrap();
+        assert!(d.contains("2026-12-15") && d.contains("upgrade to >= 4.17.21") && d.contains("Apply updates"), "{d}");
+        assert!(build_kev_match_alert(&[]).is_none());
+    }
+
+    #[test]
+    fn several_kev_matches_collapse_into_one_urgent_alert_and_flag_ransomware() {
+        let a = kev_match("CVE-2099-0001", "a", None, None, true);
+        let b = kev_match("CVE-2099-0002", "b", None, None, false);
+        let msg = build_kev_match_alert(&[&a, &b]).unwrap();
+        assert_eq!(msg.headline, "FIX ASAP: 2 exploited-in-the-wild CVEs affect what you run");
+        assert!(msg.lines[0].tags.contains(&"ransomware campaigns".to_string()));
+        assert!(msg.lines[1].detail.as_deref().unwrap().contains("Apply updates"));
+    }
+
+    #[test]
+    fn the_digest_is_not_urgent_and_says_it_is_only_awareness() {
+        let e = KevEntry {
+            cve: "CVE-2099-0100".into(),
+            vendor: "Acme".into(),
+            product: "Widget".into(),
+            name: "Widget RCE".into(),
+            short_description: "d".into(),
+            date_added: Some("2026-12-01".into()),
+            due_date: Some("2026-12-22".into()),
+            ransomware: false,
+            required_action: "x".into(),
+        };
+        let msg = build_kev_digest(&[e]).unwrap();
+        assert!(!msg.urgent);
+        assert_eq!(msg.headline, "CISA KEV: 1 new exploited-in-the-wild CVE(s) added");
+        assert!(msg.lines[0].title.contains("Acme Widget: Widget RCE") && msg.lines[0].location == "added 2026-12-01");
+        assert!(msg.footer.contains("sent separately"));
+        assert!(build_kev_digest(&[]).is_none());
+    }
+
+    #[test]
+    fn kev_text_is_escaped_for_slack_too() {
+        let mut m = kev_match("CVE-2099-0001", "<!channel> evil", None, None, false);
+        m.info.required_action = Some("<http://evil.example|click>".into());
+        let p = slack_payload(&build_kev_match_alert(&[&m]).unwrap()).to_string();
+        assert!(!p.contains("<!channel>") && !p.contains("<http://evil"), "{p}");
+    }
+
+    #[test]
+    fn audit_alerts_are_labelled_as_dependency_audits() {
+        let mut r = report();
+        r.mode = "audit".into();
+        let m = build_scan_alert(&r, &diff(vec![f("pkg", Severity::High, 7.5, false)], vec![], false), Severity::Low).unwrap();
+        assert!(m.headline.starts_with("VulnPilot dependency audit:"), "{}", m.headline);
     }
 }

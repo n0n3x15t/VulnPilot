@@ -10,7 +10,7 @@ anyhow = "1"
 thiserror = "2"
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "gzip"] }
 url = "2"
 hickory-resolver = "0.25"
 governor = "0.8"
@@ -23,6 +23,7 @@ rand = "0.9"
 tracing = "0.1"
 askama = "0.16.1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+toml = "1.2.3"
 
 [dev-dependencies]
 testtarget = { path = "../../testtarget" }

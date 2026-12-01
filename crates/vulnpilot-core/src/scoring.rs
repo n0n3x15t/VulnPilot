@@ -72,8 +72,14 @@ pub fn score_finding(f: &mut Finding, host: Option<&HostEntry>, threat: &ThreatD
 
 /// Score every finding of every host. Returns a note when exploit data is missing.
 pub fn score_hosts(scope: &Scope, threat: &ThreatData, hosts: &mut [HostResult]) -> Option<String> {
+    score_hosts_with(Some(scope), threat, hosts)
+}
+
+/// Same, for results that have no scope entry (dependency audits): exposure and sensitivity default to
+/// internet / medium (factor 1.0).
+pub fn score_hosts_with(scope: Option<&Scope>, threat: &ThreatData, hosts: &mut [HostResult]) -> Option<String> {
     for h in hosts.iter_mut() {
-        let entry = scope.find_host(&h.host);
+        let entry = scope.and_then(|s| s.find_host(&h.host));
         for f in h.findings.iter_mut() {
             score_finding(f, entry, threat);
         }
@@ -192,6 +198,7 @@ mod tests {
             skipped_checks: vec![],
             errors: vec![],
             checks_completed: vec![],
+            notes: vec![],
             findings: vec![finding(Severity::High, Some("CVE-1"))],
         }];
         let note = score_hosts(&scope, &ThreatData::default(), &mut hosts);

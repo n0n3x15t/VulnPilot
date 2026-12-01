@@ -2,6 +2,9 @@
 //! real site. `Mode::Weak` exhibits the symptoms the checks look for; `Mode::Hardened` is the clean
 //! control. Binds to loopback only.
 
+pub mod feeds;
+pub use feeds::{kev_catalog, osv_vuln, spawn_feeds, FeedMock};
+
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
