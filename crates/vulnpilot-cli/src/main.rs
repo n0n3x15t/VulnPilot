@@ -13,8 +13,6 @@ use time::format_description::well_known::Rfc3339;
 
 use vulnpilot_core::alert::{self, AlertConfig, AlertMessage};
 use vulnpilot_core::config::AuditSettings;
-use vulnpilot_core::dep_audit::{self, AuditOptions, ProjectInput};
-use vulnpilot_core::deps;
 use vulnpilot_core::diff::ScanDiff;
 use vulnpilot_core::dns::SystemDns;
 use vulnpilot_core::nuclei::{self, NucleiOptions};
@@ -31,7 +29,6 @@ use vulnpilot_core::scope::Scope;
 use vulnpilot_core::scoring;
 use vulnpilot_core::store::Store;
 use vulnpilot_core::sync;
-use vulnpilot_core::threat::ThreatData;
 
 #[derive(Parser)]
 #[command(name = "vulnpilot-cli", version, about = "Defensive external vulnerability scanner (detect and advise; never exploits)")]
@@ -393,75 +390,48 @@ struct AuditArgs {
     no_alert: bool,
 }
 
-/// Project label from a path: its directory name, made unique if two paths share one.
-fn project_labels(paths: &[PathBuf]) -> Vec<String> {
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    paths
-        .iter()
-        .map(|p| {
-            let base = p.canonicalize().ok().and_then(|c| c.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "project".into());
-            let n = seen.entry(base.clone()).or_insert(0);
-            *n += 1;
-            if *n == 1 { base } else { format!("{base}-{n}") }
-        })
-        .collect()
-}
-
 async fn audit(db: &Path, a: AuditArgs) -> Result<ExitCode> {
     let settings = AuditSettings::load(&paths::config_file())?;
     let dirs = if a.paths.is_empty() { settings.paths.clone() } else { a.paths.clone() };
     if dirs.is_empty() {
         bail!("no project to audit: pass --path <dir> (repeatable) or set `audit_paths:` in {}", paths::config_file().display());
     }
-
-    let mut store = open_store(db)?;
-    let mut threat = ThreatData::default();
-    threat = threat.merge(store.threat_data()?).merge(ThreatData::load(&paths::config_dir().join("threat-data.json"))?);
-
-    let labels = project_labels(&dirs);
-    let mut projects = Vec::new();
-    for (dir, label) in dirs.iter().zip(&labels) {
-        match deps::discover(dir) {
-            Ok(found) => {
-                eprintln!("auditing {label}: {} package(s) from {} file(s)", found.packages.len(), found.files.len());
-                projects.push(ProjectInput { label: label.clone(), found });
-            }
-            Err(e) => bail!("cannot audit {}: {e:#}", dir.display()),
-        }
+    let check_outdated = settings.check_outdated && !a.no_outdated;
+    if !a.offline {
+        eprintln!("asking OSV about package versions (sends ecosystem, name and version only){}", if check_outdated { " and public registries about package names" } else { "" });
     }
+    let res = pipeline::run_audit(
+        pipeline::AuditRequest {
+            paths: dirs,
+            db_path: db.to_path_buf(),
+            audit_log: paths::audit_log_path(),
+            offline: a.offline,
+            refresh: a.refresh,
+            check_outdated,
+            cache_ttl_secs: settings.cache_ttl_hours as i64 * 3600,
+        },
+        &paths::config_dir(),
+        |label, pkgs, files| eprintln!("auditing {label}: {pkgs} package(s) from {files} file(s)"),
+    )
+    .await?;
 
-    let feeds = feed_client()?;
-    let opts = AuditOptions {
-        offline: a.offline,
-        refresh: a.refresh,
-        check_outdated: settings.check_outdated && !a.no_outdated,
-        cache_ttl_secs: settings.cache_ttl_hours as i64 * 3600,
-    };
-    if !opts.offline {
-        eprintln!("asking OSV about package versions (sends ecosystem, name and version only){}", if opts.check_outdated { " and public registries about package names" } else { "" });
-    }
-
-    let mut outcome = dep_audit::run_audit(&mut store, &feeds, projects, &threat, &opts).await?;
-    let note = scoring::score_hosts_with(None, &threat, &mut outcome.report.hosts);
-    outcome.report.scoring_note = note;
-
-    let saved = dep_audit::save_audit(&mut store, &mut outcome)?;
-    println!("history: recorded as scan #{} ({})", saved.id, db.display());
-    print_summary(&outcome.report);
-    for n in &outcome.notes {
+    println!("history: recorded as scan #{} ({})", res.scan_id, db.display());
+    print_summary(&res.report);
+    for n in &res.notes {
         println!("note: {n}");
     }
-    print_diff(&saved.diff);
+    print_diff(&res.diff);
 
-    let stamp = outcome.report.started_at.format(&Rfc3339).unwrap_or_default().replace(':', "-");
-    write_reports(&outcome.report, &a.report, &a.out, &format!("{stamp}-audit"))?;
+    let stamp = res.report.started_at.format(&Rfc3339).unwrap_or_default().replace(':', "-");
+    write_reports(&res.report, &a.report, &a.out, &format!("{stamp}-audit"))?;
 
     if !a.no_alert {
-        send_scan_alerts(&outcome.report, &saved.diff, Some(&mut store)).await;
+        if let Ok(mut store) = open_store(db) {
+            send_scan_alerts(&res.report, &res.diff, Some(&mut store)).await;
+        }
     }
-
-    let incomplete = outcome.unchecked > 0 || outcome.report.hosts.iter().any(|h| !h.reachable || !h.errors.is_empty());
-    Ok(exit_for(&outcome.report, incomplete))
+    let incomplete = res.unchecked > 0 || res.report.hosts.iter().any(|h| !h.reachable || !h.errors.is_empty());
+    Ok(exit_for(&res.report, incomplete))
 }
 
 // ---- kev / sync ---------------------------------------------------------------------------------------------

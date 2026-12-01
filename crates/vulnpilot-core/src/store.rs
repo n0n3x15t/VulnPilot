@@ -345,6 +345,25 @@ impl Store {
         Ok(out)
     }
 
+    /// Every host or project the database has scanned (including `deps:<project>` audits).
+    pub fn scanned_hosts(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT DISTINCT host FROM scan_hosts ORDER BY host")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// What is open RIGHT NOW: for every scanned host, each check's findings from the latest scan in which that
+    /// check completed. (So an active finding does not vanish from the dashboard because a later scan was passive.)
+    pub fn current_findings(&self) -> Result<Vec<Finding>> {
+        let mut out = Vec::new();
+        for host in self.scanned_hosts()? {
+            for (_, findings) in baseline_for(&self.conn, &host, i64::MAX)? {
+                out.extend(findings);
+            }
+        }
+        Ok(out)
+    }
+
     /// Hosts the database knows about, with their last scan.
     pub fn hosts(&self) -> Result<Vec<HostRow>> {
         let mut st = self.conn.prepare("SELECT host, last_scan_id, last_scan_at, COALESCE(last_reachable, 0) FROM hosts ORDER BY host")?;
@@ -432,7 +451,7 @@ fn load_findings(conn: &Connection, scan_id: i64, scan_host: &str, check_id: Opt
 }
 
 /// For each check: the findings from the latest earlier scan where that check completed on `host`.
-fn baseline_for(conn: &Connection, host: &str, before_scan_id: i64) -> Result<Baseline> {
+pub(crate) fn baseline_for(conn: &Connection, host: &str, before_scan_id: i64) -> Result<Baseline> {
     let mut st = conn.prepare("SELECT scan_id, checks_completed FROM scan_hosts WHERE host = ?1 AND reachable = 1 AND scan_id < ?2 ORDER BY scan_id DESC")?;
     let prior: Vec<(i64, String)> = st.query_map(params![host, before_scan_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
 
@@ -618,5 +637,21 @@ mod tests {
         let s = Store::open(&path).unwrap();
         assert_eq!(s.latest_scan_id().unwrap(), Some(1));
         assert_eq!(s.load_report(1).unwrap().findings().count(), 1);
+    }
+
+    #[test]
+    fn current_findings_keep_active_findings_across_a_passive_rescan_and_drop_fixed_ones() {
+        let mut s = Store::open_in_memory().unwrap();
+        // scan 1 (active): an active finding and a passive one
+        let mut f_active = finding("api-auth-missing", "/api/x", Severity::High);
+        f_active.tier = Tier::Active;
+        let mut r1 = report(host(vec![f_active, finding("security-headers", "/", Severity::Low)], &["api-auth-missing", "security-headers"], true));
+        s.save_scan(&mut r1, &scope()).unwrap();
+        // scan 2 (passive): the active check did not run; the passive finding is gone (fixed)
+        let mut r2 = report(host(vec![], &["security-headers"], true));
+        s.save_scan(&mut r2, &scope()).unwrap();
+        let now: Vec<String> = s.current_findings().unwrap().into_iter().map(|f| f.check_id).collect();
+        assert_eq!(now, vec!["api-auth-missing".to_string()], "the active finding is still known; the fixed passive one is gone");
+        assert_eq!(s.scanned_hosts().unwrap(), vec!["h.test".to_string()]);
     }
 }

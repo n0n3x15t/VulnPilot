@@ -39,6 +39,7 @@ pub mod store;
 pub mod store_feeds;
 pub mod sync;
 pub mod threat;
+pub mod ui_api;
 pub mod util;
 
 pub use client::{ActiveCap, ClientError, ClientOptions, ScopedClient, ScopedResponse};

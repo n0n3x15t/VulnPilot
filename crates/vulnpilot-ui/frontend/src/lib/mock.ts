@@ -1,0 +1,150 @@
+// Stand-in for the Rust commands when the page runs in a plain browser (`npm run dev`, screenshots, tests).
+// Never used inside the real app. The data is invented and includes hostile-looking strings on purpose:
+// the UI must show them as inert text.
+import type {
+  DiffView, FindingDetail, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
+  ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
+} from './types';
+
+const iso = (daysAgo: number) => new Date(Date.UTC(2026, 11, 1, 9, 12) - daysAgo * 86400000).toISOString();
+
+const f = (
+  key: string, host: string, endpoint: string, check_id: string, title: string, severity: FindingRow['severity'],
+  score: number, kev = false, cve: string | null = null, age = 3, source: FindingRow['source'] = 'host',
+): FindingRow => ({
+  key, source, host, endpoint, location: host.startsWith('deps:') ? `${host.slice(5)} · ${endpoint}` : `${host}${endpoint}`, check_id, title, severity, score, kev, cve,
+  tier: check_id.startsWith('api') ? 'active' : 'passive', first_seen: iso(age), age_days: age,
+});
+
+export const FINDINGS: FindingRow[] = [
+  f('k1', 'staging.example.com', '/', 'software-fingerprint', 'apache httpd 2.4.49 path traversal', 'critical', 15, true, 'CVE-2021-41773', 12),
+  f('k2', 'deps:marketing-site', 'composer:facade/ignition@2.5.1', 'dependency-vuln', 'facade/ignition remote code execution', 'critical', 15, true, 'CVE-2021-3129', 30, 'dependency'),
+  f('c1', 'example.com', '/.env', 'exposed-files', 'Exposed environment file containing secrets', 'critical', 12, false, null, 2),
+  f('h1', 'app.example.com', '/api', 'cors', 'CORS reflects any origin with credentials', 'high', 8.4, false, null, 9),
+  f('h2', 'app.example.com', '/api/contacts', 'api-auth-missing', 'Unauthenticated API returns records', 'high', 8.4, false, null, 1),
+  f('m1', 'example.com', '/', 'security-headers', 'Missing Content-Security-Policy', 'medium', 5, false, null, 44),
+  f('m2', 'app.example.com', '/', 'cookie-flags', 'Session cookie without Secure/HttpOnly', 'medium', 5, false, null, 20),
+  f('x1', 'blog.example.com', '/<img src=x onerror=alert(1)>', 'info-disclosure', '<script>alert("xss")</script> in error page', 'low', 2.5, false, null, 5),
+  f('l1', 'deps:marketing-site', 'npm:lodash@4.17.15', 'dependency-vuln', 'lodash prototype pollution', 'high', 7.5, false, 'CVE-2020-8203', 60, 'dependency'),
+  f('i1', 'example.com', '/', 'surface-map', 'Server header discloses version', 'info', 1, false, null, 80),
+];
+
+const counts = { critical: 3, high: 3, medium: 2, low: 1, info: 1 };
+
+export const OVERVIEW: Overview = {
+  counts, total_open: 10, kev_open: 2,
+  kev_matches: [
+    { cve: 'CVE-2021-41773', kind: 'host', subject: 'apache httpd 2.4.49', location: 'staging.example.com', fixed_version: '2.4.51', due_date: '2026-12-12', required_action: 'Apply updates per vendor instructions.', ransomware: false, epss: 0.97 },
+    { cve: 'CVE-2021-3129', kind: 'package', subject: 'facade/ignition 2.5.1', location: 'marketing-site/composer.lock', fixed_version: '2.5.2', due_date: '2026-12-05', required_action: 'Upgrade to a fixed version.', ransomware: true, epss: 0.94 },
+  ],
+  kev_catalog_size: 1412,
+  last_scan: { id: 42, started_at: iso(0), finished_at: iso(0), mode: 'passive', host_count: 4, new: 5, resolved: 3, escalated: 1, unreachable: 0 },
+  top: FINDINGS.slice(0, 6), scanned_hosts: 4,
+  trend: [12, 14, 13, 15, 11, 10, 9, 8].map((v, i) => ({ scan_id: 35 + i, started_at: iso(8 - i), critical_high: v, total: v + 7 })),
+};
+
+export const TARGETS: TargetRow[] = [
+  { host: 'example.com', scheme: 'https', exposure: 'internet', data_sensitivity: 'high', active_ok: false, last_scan_id: 42, last_scan_at: iso(0), reachable: true, open_critical: 1, open_high: 0, open_total: 3, ownership: 'token issued' },
+  { host: 'app.example.com', scheme: 'https', exposure: 'internet', data_sensitivity: 'high', active_ok: true, last_scan_id: 42, last_scan_at: iso(0), reachable: true, open_critical: 0, open_high: 2, open_total: 4, ownership: 'token issued' },
+  { host: 'staging.example.com', scheme: 'https', exposure: 'internet', data_sensitivity: 'medium', active_ok: true, last_scan_id: 42, last_scan_at: iso(0), reachable: true, open_critical: 1, open_high: 0, open_total: 1, ownership: 'no token yet' },
+  { host: 'wiki.internal.example.com', scheme: 'https', exposure: 'internal', data_sensitivity: 'low', active_ok: false, last_scan_id: null, last_scan_at: null, reachable: null, open_critical: 0, open_high: 0, open_total: 0, ownership: 'no token yet' },
+];
+
+export const KEV: KevFeed = {
+  total: 1412, synced: true, match_count: 2,
+  entries: [
+    ...OVERVIEW.kev_matches.map((m, i) => ({
+      cve: m.cve, vendor: i ? 'Laravel' : 'Apache', product: i ? 'Ignition' : 'HTTP Server',
+      name: i ? 'Laravel Ignition RCE' : 'Apache HTTP Server path traversal',
+      description: 'A flaw allows an attacker to map URLs to files outside the expected document root.',
+      date_added: '2021-11-03', due_date: m.due_date, ransomware: m.ransomware,
+      required_action: m.required_action ?? '', affects_you: true, matches: [m],
+    })),
+    { cve: 'CVE-2026-1111', vendor: 'Example', product: 'Widget', name: 'Widget auth bypass', description: 'Not something you run.', date_added: '2026-11-30', due_date: '2026-12-21', ransomware: false, required_action: 'Apply updates.', affects_you: false, matches: [] },
+    { cve: 'CVE-2026-0999', vendor: 'Example', product: 'Gadget', name: 'Gadget RCE', description: 'Not something you run.', date_added: '2026-11-28', due_date: '2026-12-19', ransomware: true, required_action: 'Apply updates.', affects_you: false, matches: [] },
+  ],
+};
+
+export const PACKAGES: PackagesView = {
+  last_audit_at: iso(1),
+  projects: [
+    {
+      project: 'marketing-site', vulnerable: 2, outdated: 2, kev: 1,
+      rows: [
+        { project: 'marketing-site', ecosystem: 'Packagist', name: 'facade/ignition', installed: '2.5.1', exact: true, status: 'vulnerable', severity: 'critical', kev: true, advisories: ['CVE-2021-3129', 'GHSA-xxxx'], vulnerable_range: '< 2.5.2', upgrade_to: '2.5.2', source_file: 'composer.lock', age_days: 30 },
+        { project: 'marketing-site', ecosystem: 'npm', name: 'lodash', installed: '4.17.15', exact: true, status: 'vulnerable', severity: 'high', kev: false, advisories: ['CVE-2020-8203'], vulnerable_range: '< 4.17.19', upgrade_to: '4.17.21', source_file: 'package-lock.json', age_days: 60 },
+        { project: 'marketing-site', ecosystem: 'npm', name: 'left-pad', installed: '1.1.0', exact: true, status: 'outdated', severity: 'info', kev: false, advisories: [], vulnerable_range: null, upgrade_to: '1.3.0', source_file: 'package-lock.json', age_days: 200 },
+        { project: 'marketing-site', ecosystem: 'PyPI', name: 'requests', installed: '2.25.0', exact: true, status: 'outdated', severity: 'info', kev: false, advisories: [], vulnerable_range: null, upgrade_to: '2.32.3', source_file: 'requirements.txt', age_days: 90 },
+      ],
+    },
+  ],
+};
+
+export const HISTORY: HistoryRow[] = [42, 41, 40, 39].map((id, i) => ({
+  id, started_at: iso(i * 2), finished_at: iso(i * 2), mode: i === 2 ? 'audit' : i === 1 ? 'active' : 'passive', host_count: 4,
+  counts: { critical: 3 - (i % 2), high: 3, medium: 2, low: 1, info: 1 }, new: [5, 1, 0, 8][i], resolved: [3, 2, 0, 0][i],
+  escalated: [1, 0, 0, 0][i], unreachable: 0,
+}));
+
+export const DIFF: DiffView = {
+  scan_id: 42,
+  hosts: [
+    { host: 'app.example.com', assessed: true, first_scan: false, new: [FINDINGS[3], FINDINGS[4]], resolved: [FINDINGS[6]], escalated: [{ row: FINDINGS[2], from: 'high', became_kev: false }], still_open: 1, unverified: 0 },
+    { host: 'blog.example.com', assessed: false, first_scan: false, new: [], resolved: [], escalated: [], still_open: 0, unverified: 2 },
+  ],
+};
+
+export const OWNERSHIP: OwnershipInfo = {
+  hostname: 'staging.example.com', record_name: '_vulnpilot-verify.staging.example.com',
+  alt_record_name: '_vulnpilot-verify.example.com', txt_value: 'vulnpilot-verify=7f3a9c1e5b2d4a60',
+};
+
+export const SCOPE: ScopeState = {
+  path: '~/.config/vulnpilot/scope.yaml', error: null, searched: [], rate_limit_per_sec: 5, max_concurrency: 2,
+  require_ownership_proof: true, host_count: 4,
+};
+
+export function detail(key: string): FindingDetail | null {
+  const row = FINDINGS.find((x) => x.key === key);
+  if (!row) return null;
+  return {
+    row, request: `GET https://${row.host}${row.endpoint}`,
+    note: row.check_id === 'exposed-files' ? 'HTTP 200 and the content matches an environment file. Secrets detected: DB_PASSWORD present (len 14).' : 'Observed in a single read-only request.',
+    snippet: row.check_id === 'exposed-files' ? 'APP_NAME=demo\nDB_PASSWORD=[redacted, len 14]' : row.title.includes('<script>') ? '<script>alert("xss")</script>' : null,
+    remediation: 'Fix it at the source; rotate anything that was exposed; re-scan to confirm.', report_scan_id: 42,
+  };
+}
+
+/** Fake scan: emits the same events the Rust pipeline does. Returns a canceller. */
+export function simulateScan(opts: ScanOptions, emit: (e: ScanEvent) => void, done: (d: ScanDone) => void): () => void {
+  let stopped = false;
+  const timers: number[] = [];
+  const checks = ['security-headers', 'cors', 'exposed-files', 'cookie-flags', 'software-fingerprint', 'wp-user-enum', 'email-dns', 'origin-exposure'];
+  const hosts = opts.hosts;
+  let t = 0;
+  const at = (ms: number, fn: () => void) => { t += ms; timers.push(window.setTimeout(() => !stopped && fn(), t)); };
+  at(100, () => emit({ type: 'started', hosts, active: opts.active }));
+  hosts.forEach((h) => {
+    at(250, () => emit({ type: 'host_started', host: h }));
+    checks.forEach((c, i) => {
+      at(140, () => emit({ type: 'check_started', host: h, check: c }));
+      at(120, () => emit({ type: 'check_finished', host: h, check: c, findings: i % 3 === 0 ? 1 : 0 }));
+    });
+    at(150, () => emit({ type: 'host_finished', host: h, reachable: true, findings: 3 }));
+  });
+  if (opts.nuclei) {
+    at(200, () => emit({ type: 'nuclei_started', tier: 'safe', targets: hosts.length }));
+    at(600, () => emit({ type: 'nuclei_finished', tier: 'safe', findings: 1, requests: 212, blocked: 0, completed: true }));
+  }
+  at(200, () => emit({ type: 'saved', scan_id: 43 }));
+  at(100, () => {
+    emit({ type: 'finished', findings: hosts.length * 3, critical: 1, high: 2, stopped: false });
+    done({ ok: { scan_id: 43, counts: { critical: 1, high: 2, medium: 3, low: 1, info: 0 }, new: 2, resolved: 1, escalated: 0, incomplete: false, stopped: false, kev: 0, notes: [] } });
+  });
+  return () => {
+    stopped = true;
+    timers.forEach(clearTimeout);
+    emit({ type: 'finished', findings: 0, critical: 0, high: 0, stopped: true });
+    done({ ok: { scan_id: null, counts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, new: 0, resolved: 0, escalated: 0, incomplete: true, stopped: true, kev: 0, notes: ['stopped by you'] } });
+  };
+}

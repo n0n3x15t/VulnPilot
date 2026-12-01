@@ -8,6 +8,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use crate::client::{ClientOptions, ScopedClient};
+use crate::dep_audit::{self, AuditOptions, ProjectInput};
+use crate::deps;
+use crate::feeds::{FeedClient, FeedConfig};
 use crate::diff::ScanDiff;
 use crate::dns::SystemDns;
 use crate::nuclei::{self, NucleiOptions, NucleiTier};
@@ -223,4 +226,62 @@ async fn run_nuclei(client: &ScopedClient, hosts: &[HostEntry], results: &mut [H
 /// Convenience for callers that only want the hosts' names.
 pub fn host_names(scope: &Scope) -> Vec<String> {
     scope.hosts.iter().map(|h| h.host.clone()).collect()
+}
+
+
+// ---- dependency audit (shared by the CLI and the desktop app) ---------------------------------------
+
+pub struct AuditRequest {
+    pub paths: Vec<PathBuf>,
+    pub db_path: PathBuf,
+    /// Feed traffic is audit-logged here too.
+    pub audit_log: PathBuf,
+    pub offline: bool,
+    pub refresh: bool,
+    pub check_outdated: bool,
+    pub cache_ttl_secs: i64,
+}
+
+pub struct AuditResult {
+    pub report: ScanReport,
+    pub diff: ScanDiff,
+    pub scan_id: i64,
+    pub unchecked: usize,
+    pub notes: Vec<String>,
+}
+
+/// Project label from a path: its directory name, made unique if two paths share one.
+pub fn project_labels(paths: &[PathBuf]) -> Vec<String> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    paths
+        .iter()
+        .map(|p| {
+            let base = p.canonicalize().ok().and_then(|c| c.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "project".into());
+            let n = seen.entry(base.clone()).or_insert(0);
+            *n += 1;
+            if *n == 1 { base } else { format!("{base}-{n}") }
+        })
+        .collect()
+}
+
+pub async fn run_audit(req: AuditRequest, config_dir: &std::path::Path, mut on_project: impl FnMut(&str, usize, usize)) -> Result<AuditResult> {
+    if req.paths.is_empty() {
+        anyhow::bail!("no project to audit");
+    }
+    let mut store = Store::open(&req.db_path).with_context(|| format!("cannot open the history database {}", req.db_path.display()))?;
+    let threat = ThreatData::default().merge(store.threat_data()?).merge(ThreatData::load(&config_dir.join("threat-data.json"))?);
+
+    let labels = project_labels(&req.paths);
+    let mut projects = Vec::new();
+    for (dir, label) in req.paths.iter().zip(&labels) {
+        let found = deps::discover(dir).with_context(|| format!("cannot audit {}", dir.display()))?;
+        on_project(label, found.packages.len(), found.files.len());
+        projects.push(ProjectInput { label: label.clone(), found });
+    }
+    let feeds = FeedClient::new(FeedConfig { audit_log: Some(req.audit_log.clone()), ..FeedConfig::default() })?;
+    let opts = AuditOptions { offline: req.offline, refresh: req.refresh, check_outdated: req.check_outdated, cache_ttl_secs: req.cache_ttl_secs };
+    let mut outcome = dep_audit::run_audit(&mut store, &feeds, projects, &threat, &opts).await?;
+    outcome.report.scoring_note = scoring::score_hosts_with(None, &threat, &mut outcome.report.hosts);
+    let saved = dep_audit::save_audit(&mut store, &mut outcome)?;
+    Ok(AuditResult { report: outcome.report, diff: saved.diff, scan_id: saved.id, unchecked: outcome.unchecked, notes: outcome.notes })
 }

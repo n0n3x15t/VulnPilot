@@ -1,0 +1,59 @@
+// Typed bridge to the Rust commands. In a plain browser (dev server, screenshots) a mock stands in.
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import * as mock from './mock';
+import type {
+  DiffView, FindingDetail, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
+  ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
+} from './types';
+
+export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+const later = <T>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(v), ms));
+
+let cancelMock: (() => void) | null = null;
+let mockEmit: ((e: ScanEvent) => void) | null = null;
+let mockDone: ((d: ScanDone) => void) | null = null;
+
+export const api = {
+  scopeState: (): Promise<ScopeState> => (inTauri ? invoke('scope_state') : later(mock.SCOPE)),
+  setScopePath: (path: string): Promise<ScopeState> => (inTauri ? invoke('set_scope_path', { path }) : later(mock.SCOPE)),
+  overview: (): Promise<Overview> => (inTauri ? invoke('get_overview') : later(mock.OVERVIEW)),
+  targets: (): Promise<TargetRow[]> => (inTauri ? invoke('get_targets') : later(mock.TARGETS)),
+  findings: (): Promise<FindingRow[]> => (inTauri ? invoke('get_findings') : later(mock.FINDINGS)),
+  findingDetail: (key: string): Promise<FindingDetail | null> => (inTauri ? invoke('get_finding_detail', { key }) : later(mock.detail(key))),
+  packages: (): Promise<PackagesView> => (inTauri ? invoke('get_packages') : later(mock.PACKAGES)),
+  kevFeed: (): Promise<KevFeed> => (inTauri ? invoke('get_kev_feed') : later(mock.KEV)),
+  history: (): Promise<HistoryRow[]> => (inTauri ? invoke('get_history') : later(mock.HISTORY)),
+  scanDiff: (scanId: number): Promise<DiffView> => (inTauri ? invoke('get_scan_diff', { scanId }) : later({ ...mock.DIFF, scan_id: scanId })),
+  openReport: (scanId: number): Promise<string> => (inTauri ? invoke('open_report', { scanId }) : later(`(mock) report for scan #${scanId}`)),
+  kevSync: (): Promise<string> => (inTauri ? invoke('kev_sync') : later('(mock) catalog is up to date', 600)),
+  runAudit: (pathsIn: string[]): Promise<string> => (inTauri ? invoke('run_audit', { pathsIn }) : later(`(mock) audited ${pathsIn.length} project(s)`, 600)),
+  ownershipInfo: (host: string): Promise<OwnershipInfo> => (inTauri ? invoke('get_ownership_info', { host }) : later({ ...mock.OWNERSHIP, hostname: host })),
+  checkOwnership: (host: string): Promise<string> => (inTauri ? invoke('check_ownership_cmd', { host }) : later(`(mock) no record found yet for ${host}`, 500)),
+  scanRunning: (): Promise<boolean> => (inTauri ? invoke('scan_running') : later(cancelMock !== null, 10)),
+
+  startScan(opts: ScanOptions): Promise<void> {
+    if (inTauri) return invoke('start_scan', { opts });
+    cancelMock = mock.simulateScan(opts, (e) => mockEmit?.(e), (d) => { cancelMock = null; mockDone?.(d); });
+    return Promise.resolve();
+  },
+  async stopScan(): Promise<boolean> {
+    if (inTauri) return invoke('stop_scan');
+    const c = cancelMock;
+    cancelMock = null;
+    c?.();
+    return c !== null;
+  },
+
+  async onScanEvent(cb: (e: ScanEvent) => void): Promise<() => void> {
+    if (inTauri) return listen<ScanEvent>('scan-event', (ev) => cb(ev.payload));
+    mockEmit = cb;
+    return () => { mockEmit = null; };
+  },
+  async onScanDone(cb: (d: ScanDone) => void): Promise<() => void> {
+    if (inTauri) return listen<ScanDone>('scan-done', (ev) => cb(ev.payload));
+    mockDone = cb;
+    return () => { mockDone = null; };
+  },
+};

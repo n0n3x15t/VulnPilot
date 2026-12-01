@@ -324,6 +324,42 @@ in `scope.yaml`.
 **TLS behind a corporate proxy:** feeds and scans trust the platform certificate store (macOS Keychain; `SSL_CERT_FILE`
 on Linux) as well as the bundled roots, so a TLS-inspecting proxy whose CA is installed works.
 
+## Desktop app (Phase 5)
+
+A Tauri v2 app (Rust shell + Svelte/Vite/TypeScript front end) in the "cinematic terminal" design. Screens:
+`1 overview`, `2 targets`, `3 scan`, `4 findings`, `5 packages`, `6 kev`, `7 history`. Keys: `1`-`7` switch, `s` scans, `/` searches findings.
+
+- **No logic in the shell.** `crates/vulnpilot-core/src/ui_api.rs` holds every view model and query (ranked findings,
+  per-host diffs, KEV matches, package rows, report rendering) with unit tests. The `#[tauri::command]` functions in
+  `crates/vulnpilot-ui/src-tauri/src/lib.rs` only marshal arguments. A scan runs through the same `pipeline::run_scan`
+  as the CLI, so it hits the same `ScopedClient` choke point, ownership gate and audit log.
+- **Scan output is untrusted.** It is rendered as escaped text only. There is no `{@html}`, `innerHTML` or similar; a
+  vitest test fails the build if one appears. The mock data includes `<script>` and `<img onerror>` strings to prove it.
+- **Minimal capabilities.** `capabilities/default.json` grants only `core:default`: no filesystem, shell, HTTP or opener
+  plugin. "Open HTML report" renders to `<config>/reports/` and opens it with the OS (`open`).
+- **`--active` toggle** is disabled unless a selected host has `active_ok: true`; the core re-checks it anyway.
+- **Scope file** is found via `<config>/ui.json` (set from the Targets screen), then `<config>/scope.yaml`, then `./scope.yaml`.
+- **Tables** use TanStack `table-core` (sorting and filtering); fonts are bundled (JetBrains Mono), so it works offline.
+
+Develop in a browser with mock data (no Rust needed):
+
+```bash
+cd crates/vulnpilot-ui/frontend && npm install && npm run dev      # http://localhost:5173
+npm run check && npm test                                          # svelte-check + vitest
+```
+
+Run or build the real app on your Mac (needs Xcode Command Line Tools: `xcode-select --install`):
+
+```bash
+cd crates/vulnpilot-ui/frontend && npm install
+npm run tauri -- dev                                               # run with hot reload
+npm run tauri -- build                                             # produces .app and .dmg
+```
+
+The bundles land in `target/release/bundle/macos/VulnPilot.app` and `target/release/bundle/dmg/`. The desktop crate is
+excluded from the workspace `default-members` (on Linux it needs GTK/WebKit), so plain `cargo test` skips it; build it with
+`cargo build -p vulnpilot-ui`. The app is unsigned: open it with right-click > Open the first time.
+
 ## Honest limits
 
 Automated scanning finds broad, known and pattern-detectable problems. It will **not** reliably find
@@ -336,5 +372,6 @@ so the tool points at those areas instead of pretending to cover them.
 ```
 crates/vulnpilot-core/   engine (no UI, no CLI parsing)
 crates/vulnpilot-cli/    headless runner
+crates/vulnpilot-ui/     Tauri desktop app: src-tauri (thin commands) + frontend (Svelte)
 testtarget/              deliberately weak axum server for tests (loopback only)
 ```

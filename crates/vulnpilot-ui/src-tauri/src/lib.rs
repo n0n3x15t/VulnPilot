@@ -1,0 +1,243 @@
+//! Desktop shell. Every command here only marshals arguments and results: the logic (scope, scanning,
+//! history, scoring, reports) lives in `vulnpilot-core`, where it is tested without a window.
+//! Scan output is untrusted text; it crosses the IPC boundary as plain JSON strings and the front end
+//! renders it escaped, never as HTML.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tauri::{AppHandle, Emitter, Manager, State};
+use vulnpilot_core::feeds::{FeedClient, FeedConfig};
+use vulnpilot_core::nuclei::NucleiOptions;
+use vulnpilot_core::pipeline::{self, AuditRequest, ScanRequest};
+use vulnpilot_core::scanner::{Progress, ScanEvent};
+use vulnpilot_core::store::Store;
+use vulnpilot_core::ui_api::{self, *};
+use vulnpilot_core::{paths, sync};
+
+type Res<T> = Result<T, String>;
+
+fn e<E: std::fmt::Display>(err: E) -> String {
+    format!("{err:#}")
+}
+
+#[derive(Default)]
+struct Running {
+    /// The stop flag of the scan in progress, if any.
+    current: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+fn store() -> Res<Store> {
+    std::fs::create_dir_all(paths::config_dir()).map_err(e)?;
+    Store::open(&paths::db_path()).map_err(e)
+}
+
+fn scope() -> Res<vulnpilot_core::scope::Scope> {
+    load_scope().1.ok_or_else(|| load_scope().0.error.unwrap_or_else(|| "no scope file".into()))
+}
+
+// ---- read-only views ----------------------------------------------------------------------------
+
+#[tauri::command]
+fn scope_state() -> ScopeState {
+    load_scope().0
+}
+
+#[tauri::command]
+fn set_scope_path(path: String) -> Res<ScopeState> {
+    save_scope_path(&path).map_err(e)?;
+    Ok(load_scope().0)
+}
+
+#[tauri::command]
+fn get_overview() -> Res<Overview> {
+    ui_api::overview(&store()?).map_err(e)
+}
+
+#[tauri::command]
+fn get_targets() -> Res<Vec<TargetRow>> {
+    let sc = scope()?;
+    ui_api::targets(&sc, Some(&store()?)).map_err(e)
+}
+
+#[tauri::command]
+fn get_findings() -> Res<Vec<FindingRow>> {
+    ui_api::findings(&store()?).map_err(e)
+}
+
+#[tauri::command]
+fn get_finding_detail(key: String) -> Res<Option<FindingDetail>> {
+    ui_api::finding_detail(&store()?, &key).map_err(e)
+}
+
+#[tauri::command]
+fn get_packages() -> Res<PackagesView> {
+    ui_api::packages(&store()?).map_err(e)
+}
+
+#[tauri::command]
+fn get_kev_feed() -> Res<KevFeed> {
+    ui_api::kev_feed(&store()?, 200).map_err(e)
+}
+
+#[tauri::command]
+fn get_history() -> Res<Vec<HistoryRow>> {
+    ui_api::history(&store()?, 200).map_err(e)
+}
+
+#[tauri::command]
+fn get_scan_diff(scan_id: i64) -> Res<DiffView> {
+    ui_api::scan_diff(&store()?, scan_id).map_err(e)
+}
+
+// ---- reports ---------------------------------------------------------------------------------------
+
+/// Render a stored scan to HTML in the reports folder and open it in the default browser.
+#[tauri::command]
+fn open_report(scan_id: i64) -> Res<String> {
+    let path = ui_api::write_report_html(&store()?, scan_id, &paths::reports_dir()).map_err(e)?;
+    open_with_os(&path)?;
+    Ok(path.display().to_string())
+}
+
+fn open_with_os(path: &PathBuf) -> Res<()> {
+    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(path).spawn().map(|_| ()).map_err(|er| format!("could not open {}: {er}", path.display()))
+}
+
+// ---- scans ------------------------------------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+struct ScanOptions {
+    hosts: Vec<String>,
+    active: bool,
+    nuclei: bool,
+}
+
+#[tauri::command]
+async fn start_scan(app: AppHandle, running: State<'_, Running>, opts: ScanOptions) -> Res<()> {
+    let sc = scope()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let mut cur = running.current.lock().map_err(e)?;
+        if cur.is_some() {
+            return Err("a scan is already running".into());
+        }
+        *cur = Some(stop.clone());
+    }
+    let req = ScanRequest {
+        scope: sc,
+        hosts: opts.hosts,
+        active: opts.active,
+        nuclei: opts.nuclei.then(NucleiOptions::default),
+        db_path: paths::db_path(),
+        audit_log: paths::audit_log_path(),
+        threat_path: paths::config_dir().join("threat-data.json"),
+        token_path: paths::config_dir().join("tokens.json"),
+        system_proxy: false,
+        stop,
+    };
+    let handle = app.clone();
+    let progress: Progress = Arc::new(move |ev: ScanEvent| {
+        let _ = handle.emit("scan-event", ev);
+    });
+    tauri::async_runtime::spawn(async move {
+        let result = pipeline::run_scan(req, Some(progress)).await;
+        if let Some(r) = app.try_state::<Running>() {
+            if let Ok(mut c) = r.current.lock() {
+                *c = None;
+            }
+        }
+        let payload = match result {
+            Ok(o) => serde_json::json!({ "ok": ui_api::scan_result_view(&o) }),
+            Err(er) => serde_json::json!({ "error": e(er) }),
+        };
+        let _ = app.emit("scan-done", payload);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_scan(running: State<'_, Running>) -> bool {
+    match running.current.lock().ok().and_then(|c| c.clone()) {
+        Some(flag) => {
+            flag.store(true, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
+
+#[tauri::command]
+fn scan_running(running: State<'_, Running>) -> bool {
+    running.current.lock().map(|c| c.is_some()).unwrap_or(false)
+}
+
+// ---- feeds, audit, ownership ------------------------------------------------------------------------
+
+fn feeds() -> Res<FeedClient> {
+    FeedClient::new(FeedConfig { audit_log: Some(paths::audit_log_path()), ..FeedConfig::default() }).map_err(e)
+}
+
+#[tauri::command]
+async fn kev_sync() -> Res<String> {
+    let feeds = feeds()?;
+    let mut st = store()?;
+    let r = sync::sync_kev(&mut st, &feeds).await.map_err(|x| format!("KEV sync failed (the stored catalog was not changed): {x:#}"))?;
+    let epss = sync::sync_epss(&mut st, &feeds).await.map(|n| format!("{n} EPSS scores")).unwrap_or_else(|x| format!("EPSS skipped: {x:#}"));
+    Ok(format!("{r:?}; {epss}"))
+}
+
+#[tauri::command]
+async fn run_audit(paths_in: Vec<String>) -> Res<String> {
+    let req = AuditRequest {
+        paths: paths_in.into_iter().map(PathBuf::from).collect(),
+        db_path: paths::db_path(),
+        audit_log: paths::audit_log_path(),
+        offline: false,
+        refresh: false,
+        check_outdated: true,
+        cache_ttl_secs: 24 * 3600,
+    };
+    let r = pipeline::run_audit(req, &paths::config_dir(), |_, _, _| {}).await.map_err(e)?;
+    Ok(format!("audit saved as scan #{}; {} unchecked", r.scan_id, r.unchecked))
+}
+
+#[tauri::command]
+fn get_ownership_info(host: String) -> Res<OwnershipInfo> {
+    ui_api::ownership_info(&scope()?, &host).map_err(e)
+}
+
+#[tauri::command]
+async fn check_ownership_cmd(host: String) -> Res<String> {
+    let sc = scope()?;
+    ui_api::check_ownership(&sc, &host).await.map_err(e)
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .manage(Running::default())
+        .invoke_handler(tauri::generate_handler![
+            scope_state,
+            set_scope_path,
+            get_overview,
+            get_targets,
+            get_findings,
+            get_finding_detail,
+            get_packages,
+            get_kev_feed,
+            get_history,
+            get_scan_diff,
+            open_report,
+            start_scan,
+            stop_scan,
+            scan_running,
+            kev_sync,
+            run_audit,
+            get_ownership_info,
+            check_ownership_cmd,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running VulnPilot");
+}

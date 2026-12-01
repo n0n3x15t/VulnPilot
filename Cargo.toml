@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/vulnpilot-core", "crates/vulnpilot-cli", "testtarget"]
+members = ["crates/vulnpilot-core", "crates/vulnpilot-cli", "crates/vulnpilot-ui/src-tauri", "testtarget"]
+# The desktop crate needs GTK/WebKit on Linux, so plain `cargo test`/`cargo build` skip it. Build it with `-p vulnpilot-ui`.
+default-members = ["crates/vulnpilot-core", "crates/vulnpilot-cli", "testtarget"]
 
 [workspace.package]
 version = "0.1.0"

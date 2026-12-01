@@ -1,0 +1,92 @@
+// Mirrors the serde view models in vulnpilot-core/src/ui_api.rs. Everything text-valued here can originate
+// from a scanned site, so it is untrusted: render it as text only.
+export type Sev = 'critical' | 'high' | 'medium' | 'low' | 'info';
+
+export interface SeverityCounts { critical: number; high: number; medium: number; low: number; info: number }
+
+export interface ScopeState {
+  path: string; error: string | null; searched: string[];
+  rate_limit_per_sec: number; max_concurrency: number; require_ownership_proof: boolean; host_count: number;
+}
+
+export interface FindingRow {
+  key: string; source: 'host' | 'dependency'; host: string; endpoint: string; location: string;
+  check_id: string; title: string; severity: Sev; score: number; kev: boolean; cve: string | null;
+  tier: 'active' | 'passive'; first_seen: string; age_days: number;
+}
+
+export interface FindingDetail {
+  row: FindingRow; request: string; note: string; snippet: string | null; remediation: string;
+  report_scan_id: number | null;
+}
+
+export interface KevMatchRow {
+  cve: string; kind: 'host' | 'package'; subject: string; location: string; fixed_version: string | null;
+  due_date: string | null; required_action: string | null; ransomware: boolean; epss: number | null;
+}
+
+export interface ScanBrief {
+  id: number; started_at: string; finished_at: string; mode: string; host_count: number;
+  new: number; resolved: number; escalated: number; unreachable: number;
+}
+
+export interface TrendPoint { scan_id: number; started_at: string; critical_high: number; total: number }
+
+export interface Overview {
+  counts: SeverityCounts; total_open: number; kev_open: number; kev_matches: KevMatchRow[];
+  kev_catalog_size: number; last_scan: ScanBrief | null; top: FindingRow[]; trend: TrendPoint[]; scanned_hosts: number;
+}
+
+export interface TargetRow {
+  host: string; scheme: string; exposure: 'internet' | 'internal'; data_sensitivity: 'high' | 'medium' | 'low';
+  active_ok: boolean; last_scan_id: number | null; last_scan_at: string | null; reachable: boolean | null;
+  open_critical: number; open_high: number; open_total: number; ownership: string;
+}
+
+export interface OwnershipInfo { hostname: string; record_name: string; alt_record_name: string; txt_value: string }
+
+export interface KevEntryRow {
+  cve: string; vendor: string; product: string; name: string; description: string; date_added: string | null;
+  due_date: string | null; ransomware: boolean; required_action: string; affects_you: boolean; matches: KevMatchRow[];
+}
+export interface KevFeed { total: number; synced: boolean; match_count: number; entries: KevEntryRow[] }
+
+export interface PackageRow {
+  project: string; ecosystem: string; name: string; installed: string; exact: boolean;
+  status: 'vulnerable' | 'outdated'; severity: Sev; kev: boolean; advisories: string[];
+  vulnerable_range: string | null; upgrade_to: string | null; source_file: string; age_days: number;
+}
+export interface ProjectView { project: string; vulnerable: number; outdated: number; kev: number; rows: PackageRow[] }
+export interface PackagesView { projects: ProjectView[]; last_audit_at: string | null }
+
+export interface HistoryRow {
+  id: number; started_at: string; finished_at: string; mode: string; host_count: number;
+  counts: SeverityCounts; new: number; resolved: number; escalated: number; unreachable: number;
+}
+export interface EscalationRow { row: FindingRow; from: Sev; became_kev: boolean }
+export interface HostDiffView {
+  host: string; assessed: boolean; first_scan: boolean; new: FindingRow[]; resolved: FindingRow[];
+  escalated: EscalationRow[]; still_open: number; unverified: number;
+}
+export interface DiffView { scan_id: number; hosts: HostDiffView[] }
+
+export interface ScanOptions { hosts: string[]; active: boolean; nuclei: boolean }
+
+export type ScanEvent =
+  | { type: 'started'; hosts: string[]; active: boolean }
+  | { type: 'skipped'; host: string; reason: string }
+  | { type: 'host_started'; host: string }
+  | { type: 'check_started'; host: string; check: string }
+  | { type: 'check_finished'; host: string; check: string; findings: number }
+  | { type: 'host_finished'; host: string; reachable: boolean; findings: number }
+  | { type: 'nuclei_started'; tier: string; targets: number }
+  | { type: 'nuclei_finished'; tier: string; findings: number; requests: number; blocked: number; completed: boolean }
+  | { type: 'nuclei_skipped'; reason: string }
+  | { type: 'saved'; scan_id: number }
+  | { type: 'finished'; findings: number; critical: number; high: number; stopped: boolean };
+
+export interface ScanResultView {
+  scan_id: number | null; counts: SeverityCounts; new: number; resolved: number; escalated: number;
+  incomplete: boolean; stopped: boolean; kev: number; notes: string[];
+}
+export type ScanDone = { ok: ScanResultView } | { error: string };

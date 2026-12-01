@@ -3,3 +3,6 @@
 scope.yaml
 *.log
 .DS_Store
+node_modules/
+crates/vulnpilot-ui/frontend/dist/
+crates/vulnpilot-ui/src-tauri/gen/
