@@ -25,3 +25,23 @@ pub fn audit_log_path() -> PathBuf {
         home().join(".local").join("state").join("vulnpilot").join("audit.log")
     }
 }
+
+/// Shared SQLite database (scheduled CLI runs and the desktop app read and write the same file).
+pub fn db_path() -> PathBuf {
+    config_dir().join("vulnpilot.db")
+}
+
+/// Optional settings file (alerts). Keep it private: it may hold a webhook URL.
+pub fn config_file() -> PathBuf {
+    config_dir().join("config.yaml")
+}
+
+/// Where scheduled scans write their reports.
+pub fn reports_dir() -> PathBuf {
+    config_dir().join("reports")
+}
+
+/// launchd agent logs (`~/Library/Logs/vulnpilot` on macOS).
+pub fn log_dir() -> PathBuf {
+    audit_log_path().parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
+}

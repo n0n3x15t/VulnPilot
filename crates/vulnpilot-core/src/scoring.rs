@@ -191,6 +191,7 @@ mod tests {
             reachable: true,
             skipped_checks: vec![],
             errors: vec![],
+            checks_completed: vec![],
             findings: vec![finding(Severity::High, Some("CVE-1"))],
         }];
         let note = score_hosts(&scope, &ThreatData::default(), &mut hosts);

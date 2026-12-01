@@ -3,6 +3,7 @@
 //! control. Binds to loopback only.
 
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -33,6 +34,7 @@ pub enum Mode {
 
 pub struct TestServer {
     pub addr: SocketAddr,
+    mode: Arc<Mutex<Mode>>,
     handle: JoinHandle<()>,
 }
 
@@ -42,6 +44,10 @@ impl TestServer {
     }
     pub fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{}", self.addr.port(), path)
+    }
+    /// Flip the server's behavior between scans (e.g. "the team fixed the issues").
+    pub fn set_mode(&self, mode: Mode) {
+        *self.mode.lock().unwrap() = mode;
     }
 }
 
@@ -60,11 +66,59 @@ pub async fn serve_on(addr: SocketAddr, mode: Mode) -> TestServer {
     assert!(addr.ip().is_loopback(), "testtarget only binds to loopback");
     let listener = TcpListener::bind(addr).await.expect("bind");
     let addr = listener.local_addr().unwrap();
-    let app = Router::new().fallback(handle).with_state(mode);
+    let mode = Arc::new(Mutex::new(mode));
+    let app = Router::new().fallback(handle).with_state(mode.clone());
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    TestServer { addr, handle }
+    TestServer { addr, mode, handle }
+}
+
+/// A tiny webhook receiver for alert tests: `POST /hook` records the body and returns 200,
+/// `POST /fail` returns 500.
+pub struct WebhookSink {
+    pub addr: SocketAddr,
+    pub received: Arc<Mutex<Vec<String>>>,
+    handle: JoinHandle<()>,
+}
+
+impl WebhookSink {
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{}", self.addr.port(), path)
+    }
+    pub fn bodies(&self) -> Vec<String> {
+        self.received.lock().unwrap().clone()
+    }
+}
+
+impl Drop for WebhookSink {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+pub async fn spawn_webhook() -> WebhookSink {
+    use axum::routing::post;
+    let received: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let store = received.clone();
+    let app = Router::new()
+        .route(
+            "/hook",
+            post(move |body: String| {
+                let store = store.clone();
+                async move {
+                    store.lock().unwrap().push(body);
+                    "ok"
+                }
+            }),
+        )
+        .route("/fail", post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    WebhookSink { addr, received, handle }
 }
 
 fn resp(status: StatusCode, content_type: &str, body: impl Into<Body>) -> Response {
@@ -78,7 +132,8 @@ fn not_found() -> Response {
     resp(StatusCode::NOT_FOUND, "text/plain", "Not found")
 }
 
-async fn handle(State(mode): State<Mode>, req: Request) -> Response {
+async fn handle(State(shared): State<Arc<Mutex<Mode>>>, req: Request) -> Response {
+    let mode = *shared.lock().unwrap();
     let path = req.uri().path().to_string();
     let query = req.uri().query().unwrap_or("").to_string();
     let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);

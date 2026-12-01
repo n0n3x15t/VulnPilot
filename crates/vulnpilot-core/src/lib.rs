@@ -6,10 +6,12 @@
 //! * checks only ever receive a `ScopedClient`, never a raw HTTP client;
 //! * evidence is redacted at construction ([`model::Evidence::new`]).
 
+pub mod alert;
 pub mod audit;
 pub mod check;
 pub mod checks;
 pub mod client;
+pub mod diff;
 pub mod dns;
 pub mod model;
 pub mod ownership;
@@ -18,8 +20,10 @@ pub mod redact;
 pub mod report;
 pub mod render;
 pub mod scanner;
+pub mod schedule;
 pub mod scope;
 pub mod scoring;
+pub mod store;
 pub mod threat;
 pub mod util;
 

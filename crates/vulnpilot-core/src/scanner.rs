@@ -21,6 +21,9 @@ pub struct HostResult {
     pub skipped_checks: Vec<String>,
     /// Non-fatal problems: a check that could not complete is NOT the same as "no findings".
     pub errors: Vec<String>,
+    /// Checks that ran to completion without a problem. Only these can prove a finding is gone.
+    #[serde(default)]
+    pub checks_completed: Vec<String>,
     pub findings: Vec<Finding>,
 }
 
@@ -58,6 +61,7 @@ impl Scanner {
             reachable: true,
             skipped_checks: vec![],
             errors: vec![],
+            checks_completed: vec![],
             findings: vec![],
         };
 
@@ -88,6 +92,9 @@ impl Scanner {
             }
             tracing::info!(check = check.id(), host = %host.host, "running check");
             result.findings.extend(check.run(&ctx).await);
+            if !ctx.check_failed(check.id()) && !self.client.is_stopped() {
+                result.checks_completed.push(check.id().to_string());
+            }
         }
         result.errors.extend(ctx.take_errors());
         result

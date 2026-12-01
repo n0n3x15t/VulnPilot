@@ -22,6 +22,7 @@ regex = "1"
 rand = "0.9"
 tracing = "0.1"
 askama = "0.16.1"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [dev-dependencies]
 testtarget = { path = "../../testtarget" }

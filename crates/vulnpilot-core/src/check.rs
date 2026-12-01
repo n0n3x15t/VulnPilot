@@ -22,6 +22,7 @@ pub struct CheckContext {
     /// Local CVE / KEV / EPSS data.
     pub threat: Arc<ThreatData>,
     errors: Mutex<Vec<String>>,
+    failed: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl CheckContext {
@@ -33,6 +34,7 @@ impl CheckContext {
             dns: None,
             threat: Arc::new(ThreatData::seed()),
             errors: Mutex::new(Vec::new()),
+            failed: Mutex::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -61,6 +63,14 @@ impl CheckContext {
         if let Ok(mut e) = self.errors.lock() {
             e.push(format!("{check_id}: {msg}"));
         }
+        // A check that hit a problem did not fully run: its absent findings must not count as "fixed".
+        if let Ok(mut f) = self.failed.lock() {
+            f.insert(check_id.to_string());
+        }
+    }
+
+    pub fn check_failed(&self, check_id: &str) -> bool {
+        self.failed.lock().map(|f| f.contains(check_id)).unwrap_or(true)
     }
 
     pub fn take_errors(&self) -> Vec<String> {

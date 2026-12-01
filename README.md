@@ -4,11 +4,11 @@ A **defensive** external vulnerability scanner for web properties you are author
 It detects common exposure classes, explains the fix, and (in later phases) scores, tracks and re-scans.
 **Detect and advise only. It never exploits.**
 
-> Status: **Phase 1** of 5 done. Phase 0 (scope, ownership proof, `ScopedClient` choke point, CLI,
-> `testtarget`) plus Phase 1: all nine passive checks, scoring with the KEV override, and
-> HTML / Markdown / JSON reports.
-> Not built yet: SQLite history, diff and alerts, launchd (Phase 2); OSV dependency audit and the CISA
-> KEV tracker / `sync` (Phase 3); active checks and Nuclei (Phase 4); the Tauri desktop app (Phase 5).
+> Status: **Phase 2** of 5 done. Scope, ownership proof and the `ScopedClient` choke point (Phase 0);
+> nine passive checks, scoring with the KEV override and HTML/MD/JSON reports (Phase 1); SQLite history,
+> scan-to-scan diffs, Slack alerts and a launchd schedule (Phase 2).
+> Not built yet: OSV dependency audit and the CISA KEV tracker / `sync` / second launchd agent (Phase 3);
+> active checks and Nuclei (Phase 4); the Tauri desktop app (Phase 5).
 
 ## Safety rules, enforced in code
 
@@ -63,8 +63,9 @@ cargo run -p vulnpilot-cli -- scan --host example.com
 Exit codes: `0` scanned everything, nothing Critical/High; `2` Critical/High found; `3` scan
 incomplete (a host was skipped, unreachable or stopped, so "no findings" is not "clean"); `1` error.
 
-Local files: tokens in `~/.config/vulnpilot/tokens.json` (mode 0600), audit log in
-`~/Library/Logs/vulnpilot/audit.log`. Set `VULNPILOT_HOME` to relocate both.
+Local files (set `VULNPILOT_HOME` to relocate them all): tokens in `~/.config/vulnpilot/tokens.json` (0600),
+history in `~/.config/vulnpilot/vulnpilot.db`, optional `config.yaml` and `threat-data.json` in the same folder,
+audit log in `~/Library/Logs/vulnpilot/audit.log`.
 
 ## Checks (all passive: read-only GETs and DNS lookups)
 
@@ -111,6 +112,71 @@ regression-tested. It is **not** coverage: real coverage arrives via `sync` (Pha
 file (no scripts, no external resources): severity counts, a ranked index, then per-finding evidence and the
 recommended fix. Scan output is untrusted (it mirrors what sites return), so HTML is auto-escaped and
 Markdown is escaped by hand.
+
+## History, diffs and alerts
+
+Every scan is recorded in a SQLite database (`<config dir>/vulnpilot.db`, or `--db`), shared by scheduled
+runs and the future desktop app. `scan` then compares the result with history and prints what changed:
+
+```
+since the previous scan: 2 new · 1 resolved · 0 escalated · 18 still open
+  + new       [High] CORS allows any origin with credentials  /api
+  - resolved  [Medium] Exposed debug/application log  /debug.log
+```
+
+* **new**: not seen before (a finding that was fixed and came back counts as new, with a fresh age).
+* **resolved**: gone, and the check that produces it ran to completion this time.
+* **escalated**: severity went up, or its CVE newly appeared in the KEV catalog.
+* **still open**: keeps its original `first_seen` age, matched by `check + host + endpoint`.
+
+"Could not look" is never "fixed": an unreachable host, a check that errored, a stopped scan, or an active
+check skipped without `--active` resolves nothing (the output says how many earlier findings were not
+re-checked). History is compared per host and per check, so ages survive those gaps.
+
+```bash
+vulnpilot-cli history [--host H]          # past scans, with new/resolved counts
+vulnpilot-cli report <id|latest> --report html,md,json
+```
+
+**Alerts.** Only new or escalated findings alert (resolved and still-open never do). Set the webhook in
+`<config dir>/config.yaml` (and `chmod 600` it), or export `VULNPILOT_SLACK_WEBHOOK`:
+
+```yaml
+slack_webhook: https://hooks.slack.com/services/T000/B000/XXXX
+alert_min_severity: low        # info | low | medium | high | critical (KEV always alerts)
+```
+
+```bash
+vulnpilot-cli alert test       # send a test message
+vulnpilot-cli scan --all --no-alert   # record history but stay quiet
+```
+
+Alert text carries only title, severity, location and score: never evidence, snippets or secrets, and it is
+escaped so scan output cannot ping `@channel` or inject links. The webhook URL is treated as a secret (never
+logged or echoed in an error). The first scan of a host is labelled a baseline. Email is not built yet; the
+message is destination-neutral so a `lettre` sink can be added later.
+
+## Scheduling (launchd, no daemon)
+
+```bash
+cargo build --release
+./target/release/vulnpilot-cli --scope /path/to/scope.yaml schedule install --interval-hours 24
+```
+
+This writes `~/Library/LaunchAgents/com.vulnpilot.scan.plist` (it does **not** load it). Then:
+
+```bash
+plutil -lint ~/Library/LaunchAgents/com.vulnpilot.scan.plist
+launchctl load   ~/Library/LaunchAgents/com.vulnpilot.scan.plist
+launchctl start  com.vulnpilot.scan      # run once now
+launchctl unload ~/Library/LaunchAgents/com.vulnpilot.scan.plist
+./target/release/vulnpilot-cli schedule uninstall
+```
+
+The job runs `scan --all --report html,json`, logs to `~/Library/Logs/vulnpilot/scan.{out,err}.log`, and writes
+reports to `<config dir>/reports`. **launchd jobs do not inherit your shell environment**, so put the Slack webhook
+in `config.yaml`, not only in an exported variable. The minimum interval is 1 hour. The second agent (KEV tracker)
+arrives in Phase 3.
 
 ## Honest limits
 
