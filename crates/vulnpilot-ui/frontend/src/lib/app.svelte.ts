@@ -3,14 +3,31 @@
 import { api } from './api';
 import type { ScanDone, ScanEvent, ScanOptions } from './types';
 
-export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev', 'history'] as const;
+export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev', 'history', 'recon'] as const;
 export type Tab = (typeof TABS)[number];
+
+export const THEMES = [
+  { id: 'terminal', label: 'terminal', note: 'green on black (dark)', dot: '#6BFFB0' },
+  { id: 'amber', label: 'amber', note: 'amber CRT (dark)', dot: '#FFB454' },
+  { id: 'midnight', label: 'midnight', note: 'blue on navy (dark)', dot: '#8AB4FF' },
+  { id: 'paper', label: 'paper', note: 'ink on cream (light)', dot: '#0B7A4B' },
+] as const;
+export type ThemeId = (typeof THEMES)[number]['id'];
+
+export function loadTheme(): ThemeId {
+  try {
+    const v = localStorage.getItem('vulnpilot.theme');
+    if (v && THEMES.some((t) => t.id === v)) return v as ThemeId;
+  } catch { /* storage can be unavailable: fall through to the default */ }
+  return 'terminal';
+}
 
 export interface HostProgress { host: string; state: 'waiting' | 'running' | 'done' | 'skipped'; checks: number; findings: number; reachable: boolean | null }
 export interface LogLine { id: number; text: string; cls: string }
 
 class AppState {
   tab = $state<Tab>('overview');
+  theme = $state<ThemeId>('terminal');
   selectedFinding = $state<string | null>(null);
   toast = $state<string | null>(null);
   version = $state(0); // bumped whenever stored data may have changed, so screens reload
@@ -24,6 +41,12 @@ class AppState {
   private wired = false;
 
   go(t: Tab) { this.tab = t; }
+  setTheme(t: ThemeId) {
+    this.theme = t;
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem('vulnpilot.theme', t); } catch { /* not persisted; still applied */ }
+  }
+  nextTheme() { this.setTheme(THEMES[(THEMES.findIndex((x) => x.id === this.theme) + 1) % THEMES.length].id); }
   openFinding(key: string) { this.selectedFinding = key; this.tab = 'findings'; }
   say(msg: string) {
     this.toast = msg;

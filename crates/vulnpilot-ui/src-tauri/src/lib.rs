@@ -204,6 +204,29 @@ async fn run_audit(paths_in: Vec<String>) -> Res<String> {
     Ok(format!("audit saved as scan #{}; {} unchecked", r.scan_id, r.unchecked))
 }
 
+/// Read-only recon of one in-scope host (same ownership gate, scope check, rate limit and audit log as a scan).
+#[tauri::command]
+async fn run_recon(host: String, tools: Vec<String>) -> Res<vulnpilot_core::recon::ReconReport> {
+    use vulnpilot_core::recon::Tool;
+    let tools: Vec<Tool> = if tools.is_empty() {
+        Tool::ALL.to_vec()
+    } else {
+        tools.iter().map(|t| Tool::parse(t).ok_or_else(|| format!("unknown recon tool `{t}`"))).collect::<Result<_, _>>()?
+    };
+    pipeline::run_recon(pipeline::ReconRequest {
+        scope: scope()?,
+        host,
+        tools,
+        audit_log: paths::audit_log_path(),
+        token_path: paths::config_dir().join("tokens.json"),
+        system_proxy: false,
+        stop: Arc::new(AtomicBool::new(false)),
+        resolver: None,
+    })
+    .await
+    .map_err(e)
+}
+
 #[tauri::command]
 fn get_ownership_info(host: String) -> Res<OwnershipInfo> {
     ui_api::ownership_info(&scope()?, &host).map_err(e)
@@ -235,6 +258,7 @@ pub fn run() {
             scan_running,
             kev_sync,
             run_audit,
+            run_recon,
             get_ownership_info,
             check_ownership_cmd,
         ])

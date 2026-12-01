@@ -207,8 +207,8 @@ pub struct FindingDetail {
 pub fn finding_detail(store: &Store, key: &str) -> Result<Option<FindingDetail>> {
     let now = OffsetDateTime::now_utc();
     let Some(f) = store.current_findings()?.into_iter().find(|f| f.key() == key) else { return Ok(None) };
-    let scan_host = if f.host.starts_with("deps:") { f.host.clone() } else { f.host.clone() };
-    let report_scan_id = store.list_scans(1, Some(&scan_host))?.first().map(|s| s.id).or(store.latest_scan_id()?);
+    // the newest scan that covered this host (or audited this project), else the newest scan at all
+    let report_scan_id = store.list_scans(1, Some(&f.host))?.first().map(|s| s.id).or(store.latest_scan_id()?);
     Ok(Some(FindingDetail {
         row: row(&f, now),
         request: f.evidence.request.clone(),

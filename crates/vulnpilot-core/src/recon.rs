@@ -1,0 +1,482 @@
+//! Recon tools: read-only information gathering about an in-scope host. Nothing here is a vulnerability
+//! check and nothing is sent that a browser would not send: DNS lookups for the host's own names, a GET of
+//! the home page, `/robots.txt`, `/sitemap.xml`, `/.well-known/security.txt`, and one OPTIONS request.
+//!
+//! The same guarantees as scans apply: every request goes through the `ScopedClient` (scope, rate limit,
+//! audit log, stop flag) and every DNS name through `ScopedDns`. Redirects are walked one hop at a time so
+//! the chain can be reported; a hop to an out-of-scope host is refused by the client and shown as such.
+//!
+//! Deliberately NOT here: subdomain brute-forcing, certificate-transparency lookups, port scanning and raw
+//! TLS probing. Each would reach names or ports the scope file does not list.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use reqwest::Method;
+use serde::Serialize;
+use url::Url;
+
+use crate::checks::software_fingerprint::{from_headers, from_html};
+use crate::client::ScopedClient;
+use crate::dns::ScopedDns;
+use crate::scope::HostEntry;
+
+pub const ID: &str = "recon";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Dns,
+    Http,
+    Files,
+    Methods,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 4] = [Tool::Dns, Tool::Http, Tool::Files, Tool::Methods];
+    pub fn parse(s: &str) -> Option<Tool> {
+        match s.to_ascii_lowercase().as_str() {
+            "dns" => Some(Tool::Dns),
+            "http" => Some(Tool::Http),
+            "files" => Some(Tool::Files),
+            "methods" => Some(Tool::Methods),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DnsRecon {
+    pub addresses: Vec<String>,
+    pub cname: Vec<String>,
+    pub ns: Vec<String>,
+    pub mx: Vec<String>,
+    pub txt: Vec<String>,
+    pub caa: Vec<String>,
+    pub soa: Vec<String>,
+    pub spf: Option<String>,
+    pub dmarc: Option<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Hop {
+    pub url: String,
+    pub status: u16,
+    /// Where it pointed, if it redirected.
+    pub location: Option<String>,
+    /// The next hop was refused (out of scope) or the chain was cut.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct HttpRecon {
+    pub chain: Vec<Hop>,
+    pub final_url: Option<String>,
+    pub status: Option<u16>,
+    pub title: Option<String>,
+    pub server: Option<String>,
+    pub powered_by: Option<String>,
+    pub content_type: Option<String>,
+    pub technologies: Vec<String>,
+    pub cookies: Vec<String>,
+    /// Security headers that ARE present (the scan's checks report the missing ones).
+    pub security_headers: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileRecon {
+    pub path: String,
+    pub found: bool,
+    pub status: Option<u16>,
+    pub summary: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MethodsRecon {
+    pub allow: Vec<String>,
+    /// Methods in `Allow` that change state; worth a look, not proof of a problem.
+    pub risky: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReconReport {
+    pub host: String,
+    pub tools: Vec<Tool>,
+    pub dns: Option<DnsRecon>,
+    pub http: Option<HttpRecon>,
+    pub files: Vec<FileRecon>,
+    pub methods: Option<MethodsRecon>,
+    pub stopped: bool,
+}
+
+// ---- pure analysis (unit-tested) ---------------------------------------------------------------------------
+
+static TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+
+/// `<title>` text, whitespace-collapsed and capped. Untrusted: callers render it as text.
+pub fn page_title(html: &str) -> Option<String> {
+    let t = TITLE.captures(html)?[1].split_whitespace().collect::<Vec<_>>().join(" ");
+    (!t.is_empty()).then(|| t.chars().take(160).collect())
+}
+
+pub fn spf_of(txt: &[String]) -> Option<String> {
+    txt.iter().find(|t| t.to_ascii_lowercase().starts_with("v=spf1")).cloned()
+}
+
+pub fn dmarc_of(txt: &[String]) -> Option<String> {
+    txt.iter().find(|t| t.to_ascii_lowercase().starts_with("v=dmarc1")).cloned()
+}
+
+const SECURITY_HEADERS: &[&str] = &[
+    "strict-transport-security",
+    "content-security-policy",
+    "x-frame-options",
+    "x-content-type-options",
+    "referrer-policy",
+    "permissions-policy",
+    "cross-origin-opener-policy",
+];
+
+pub fn present_security_headers(names: &[String]) -> Vec<String> {
+    SECURITY_HEADERS.iter().filter(|h| names.iter().any(|n| n.eq_ignore_ascii_case(h))).map(|h| h.to_string()).collect()
+}
+
+/// Cookie names from `Set-Cookie` values (names only; values are never kept).
+pub fn cookie_names(set_cookies: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = set_cookies.iter().filter_map(|c| c.split('=').next()).map(|n| n.trim().chars().take(64).collect()).filter(|n: &String| !n.is_empty()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// robots.txt summary: disallowed paths (listed, never fetched) and sitemap URLs.
+pub fn parse_robots(body: &str) -> Vec<String> {
+    let mut disallow = Vec::new();
+    let mut sitemaps = Vec::new();
+    for line in body.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let v = v.trim();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "disallow" if !v.is_empty() => disallow.push(v.to_string()),
+            "sitemap" if !v.is_empty() => sitemaps.push(v.to_string()),
+            _ => {}
+        }
+    }
+    disallow.dedup();
+    let mut out = vec![format!("{} disallowed path(s)", disallow.len())];
+    out.extend(disallow.iter().take(25).map(|d| format!("disallow {d}")));
+    out.extend(sitemaps.iter().take(5).map(|s| format!("sitemap {s}")));
+    out
+}
+
+pub fn parse_sitemap(body: &str) -> Vec<String> {
+    let n = body.matches("<loc>").count();
+    let kind = if body.contains("<sitemapindex") { "sitemap index" } else { "urlset" };
+    let mut out = vec![format!("{kind} with {n} <loc> entr{}", if n == 1 { "y" } else { "ies" })];
+    out.extend(
+        body.split("<loc>").skip(1).take(8).filter_map(|s| s.split("</loc>").next()).map(|u| u.trim().chars().take(200).collect::<String>()),
+    );
+    out
+}
+
+pub fn parse_security_txt(body: &str) -> Vec<String> {
+    body.lines()
+        .map(str::trim)
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            ["contact:", "expires:", "policy:", "encryption:", "canonical:", "preferred-languages:"].iter().any(|k| l.starts_with(k))
+        })
+        .take(12)
+        .map(|l| l.chars().take(200).collect())
+        .collect()
+}
+
+pub fn parse_allow(allow: &str) -> MethodsRecon {
+    let mut m = MethodsRecon::default();
+    for x in allow.split(',').map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
+        if matches!(x.as_str(), "PUT" | "DELETE" | "PATCH" | "TRACE" | "CONNECT") {
+            m.risky.push(x.clone());
+        }
+        if !m.allow.contains(&x) {
+            m.allow.push(x);
+        }
+    }
+    m
+}
+
+// ---- tools ---------------------------------------------------------------------------------------------------
+
+pub async fn dns(dns: &ScopedDns, host: &str) -> DnsRecon {
+    let mut r = DnsRecon::default();
+    macro_rules! lookup {
+        ($field:ident, $call:expr, $label:expr) => {
+            match $call.await {
+                Ok(v) => r.$field = v,
+                Err(e) => r.errors.push(format!("{}: {e}", $label)),
+            }
+        };
+    }
+    match dns.ips(host, ID).await {
+        Ok(v) => r.addresses = v.iter().map(|i| i.to_string()).collect(),
+        Err(e) => r.errors.push(format!("A/AAAA: {e}")),
+    }
+    lookup!(cname, dns.records(host, "CNAME", ID), "CNAME");
+    lookup!(ns, dns.records(host, "NS", ID), "NS");
+    lookup!(mx, dns.records(host, "MX", ID), "MX");
+    lookup!(txt, dns.txt(host, ID), "TXT");
+    lookup!(caa, dns.records(host, "CAA", ID), "CAA");
+    lookup!(soa, dns.records(host, "SOA", ID), "SOA");
+    r.spf = spf_of(&r.txt);
+    match dns.txt(&format!("_dmarc.{host}"), ID).await {
+        Ok(v) => r.dmarc = dmarc_of(&v),
+        Err(e) => r.errors.push(format!("DMARC: {e}")),
+    }
+    r
+}
+
+const MAX_HOPS: usize = 6;
+
+pub async fn http(client: &ScopedClient, entry: &HostEntry) -> HttpRecon {
+    let mut r = HttpRecon::default();
+    let mut url = entry.base_url();
+    for _ in 0..MAX_HOPS {
+        let resp = match client.send_no_follow(Method::GET, &url, ID, &[], None, None).await {
+            Ok(x) => x,
+            Err(e) => {
+                let msg = e.to_string();
+                if let Some(last) = r.chain.last_mut() {
+                    last.note = Some(format!("not followed: {msg}"));
+                } else {
+                    r.errors.push(format!("GET {url}: {msg}"));
+                }
+                return r;
+            }
+        };
+        let location = resp.header("location").map(|l| l.chars().take(300).collect::<String>());
+        r.chain.push(Hop { url: url.to_string(), status: resp.status, location: location.clone(), note: None });
+        if (300..400).contains(&resp.status) {
+            let Some(next) = location.as_deref().and_then(|l| url.join(l).ok()) else { return r };
+            url = next;
+            continue;
+        }
+        r.final_url = Some(url.to_string());
+        r.status = Some(resp.status);
+        r.server = resp.header("server").map(|s| s.chars().take(120).collect());
+        r.powered_by = resp.header("x-powered-by").map(|s| s.chars().take(120).collect());
+        r.content_type = resp.header("content-type").map(|s| s.chars().take(120).collect());
+        let names: Vec<String> = resp.headers.keys().map(|k| k.as_str().to_string()).collect();
+        r.security_headers = present_security_headers(&names);
+        r.cookies = cookie_names(&resp.header_all("set-cookie"));
+        let body = resp.text();
+        r.title = page_title(&body);
+        let mut tech: Vec<String> = from_headers(r.server.as_deref(), r.powered_by.as_deref()).into_iter().chain(from_html(&body)).map(|c| format!("{} {} ({})", c.name, c.version, c.source)).collect();
+        tech.dedup();
+        r.technologies = tech;
+        return r;
+    }
+    if let Some(last) = r.chain.last_mut() {
+        last.note = Some(format!("stopped after {MAX_HOPS} hops"));
+    }
+    r
+}
+
+pub async fn files(client: &ScopedClient, entry: &HostEntry) -> Vec<FileRecon> {
+    let mut out = Vec::new();
+    for (path, parse) in [
+        ("/robots.txt", parse_robots as fn(&str) -> Vec<String>),
+        ("/sitemap.xml", parse_sitemap),
+        ("/.well-known/security.txt", parse_security_txt),
+    ] {
+        let url = entry.base_url().join(path).expect("static path");
+        let f = match client.get(&url, ID).await {
+            Ok(r) if r.status == 200 => {
+                let body = r.text();
+                // a soft-404 page is not a robots.txt: skip HTML answers
+                let html = body.trim_start().to_ascii_lowercase().starts_with("<!doctype html") || body.trim_start().to_ascii_lowercase().starts_with("<html");
+                if html {
+                    FileRecon { path: path.into(), found: false, status: Some(200), summary: vec!["answers 200 with an HTML page (not the file)".into()] }
+                } else {
+                    FileRecon { path: path.into(), found: true, status: Some(200), summary: parse(&body) }
+                }
+            }
+            Ok(r) => FileRecon { path: path.into(), found: false, status: Some(r.status), summary: vec![] },
+            Err(e) => FileRecon { path: path.into(), found: false, status: None, summary: vec![format!("error: {e}")] },
+        };
+        out.push(f);
+    }
+    out
+}
+
+pub async fn methods(client: &ScopedClient, entry: &HostEntry) -> MethodsRecon {
+    match client.options(&entry.base_url(), ID).await {
+        Ok(r) => match r.header("allow") {
+            Some(a) => parse_allow(a),
+            None => MethodsRecon::default(),
+        },
+        Err(e) => MethodsRecon { errors: vec![e.to_string()], ..Default::default() },
+    }
+}
+
+/// Run the chosen tools against one in-scope host. `dns` is `None` when no resolver is available.
+pub async fn run(client: &ScopedClient, dns_client: Option<&ScopedDns>, entry: &HostEntry, tools: &[Tool]) -> ReconReport {
+    let want = |t: Tool| tools.contains(&t);
+    let mut rep = ReconReport { host: entry.host.clone(), tools: tools.to_vec(), dns: None, http: None, files: vec![], methods: None, stopped: false };
+    if want(Tool::Dns) {
+        if let Some(d) = dns_client {
+            rep.dns = Some(dns(d, entry.hostname()).await);
+        }
+    }
+    if want(Tool::Http) && !client.is_stopped() {
+        rep.http = Some(http(client, entry).await);
+    }
+    if want(Tool::Files) && !client.is_stopped() {
+        rep.files = files(client, entry).await;
+    }
+    if want(Tool::Methods) && !client.is_stopped() {
+        rep.methods = Some(methods(client, entry).await);
+    }
+    rep.stopped = client.is_stopped();
+    rep
+}
+
+/// Plain-text rendering for the CLI. Everything shown here came from the target: terminal control
+/// characters are stripped so a hostile site cannot repaint the screen.
+pub fn to_text(r: &ReconReport) -> String {
+    fn clean(s: &str) -> String {
+        s.chars().filter(|c| !c.is_control()).collect()
+    }
+    let mut o = format!("recon: {}\n", clean(&r.host));
+    let list = |o: &mut String, label: &str, v: &[String]| {
+        if !v.is_empty() {
+            o.push_str(&format!("  {label:<10} {}\n", v.iter().map(|x| clean(x)).collect::<Vec<_>>().join("\n             ")));
+        }
+    };
+    if let Some(d) = &r.dns {
+        o.push_str("DNS\n");
+        list(&mut o, "addresses", &d.addresses);
+        list(&mut o, "cname", &d.cname);
+        list(&mut o, "ns", &d.ns);
+        list(&mut o, "mx", &d.mx);
+        list(&mut o, "caa", &d.caa);
+        list(&mut o, "soa", &d.soa);
+        o.push_str(&format!("  spf        {}\n  dmarc      {}\n", d.spf.as_deref().map(clean).unwrap_or_else(|| "none".into()), d.dmarc.as_deref().map(clean).unwrap_or_else(|| "none".into())));
+        list(&mut o, "errors", &d.errors);
+    }
+    if let Some(h) = &r.http {
+        o.push_str("HTTP\n");
+        for hop in &h.chain {
+            o.push_str(&format!("  {} {}{}{}\n", hop.status, clean(&hop.url), hop.location.as_ref().map(|l| format!(" -> {}", clean(l))).unwrap_or_default(), hop.note.as_ref().map(|n| format!(" [{}]", clean(n))).unwrap_or_default()));
+        }
+        for (k, v) in [("title", &h.title), ("server", &h.server), ("powered-by", &h.powered_by), ("type", &h.content_type)] {
+            if let Some(v) = v {
+                o.push_str(&format!("  {k:<10} {}\n", clean(v)));
+            }
+        }
+        list(&mut o, "tech", &h.technologies);
+        list(&mut o, "cookies", &h.cookies);
+        list(&mut o, "sec hdrs", &h.security_headers);
+        list(&mut o, "errors", &h.errors);
+    }
+    for f in &r.files {
+        o.push_str(&format!("{} {}{}\n", clean(&f.path), if f.found { "found" } else { "not found" }, f.status.map(|s| format!(" ({s})")).unwrap_or_default()));
+        for s in &f.summary {
+            o.push_str(&format!("    {}\n", clean(s)));
+        }
+    }
+    if let Some(m) = &r.methods {
+        o.push_str(&format!("METHODS\n  allow      {}\n", if m.allow.is_empty() { "(not disclosed)".into() } else { m.allow.join(", ") }));
+        if !m.risky.is_empty() {
+            o.push_str(&format!("  risky      {} (advertised; not tested)\n", m.risky.join(", ")));
+        }
+    }
+    if r.stopped {
+        o.push_str("(stopped early)\n");
+    }
+    o
+}
+
+/// Used by the UI to avoid showing a `Url` type in view models.
+pub fn host_url(entry: &HostEntry) -> Url {
+    entry.base_url()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_are_collapsed_capped_and_optional() {
+        assert_eq!(page_title("<html><TITLE>\n  My   Site \n</title>"), Some("My Site".into()));
+        assert_eq!(page_title("<title></title>"), None);
+        assert_eq!(page_title("no title"), None);
+        assert_eq!(page_title(&format!("<title>{}</title>", "x".repeat(500))).unwrap().len(), 160);
+    }
+
+    #[test]
+    fn spf_and_dmarc_are_picked_out_of_txt() {
+        let txt = vec!["google-site-verification=abc".to_string(), "v=spf1 include:_spf.example.net -all".into(), "V=DMARC1; p=none".into()];
+        assert!(spf_of(&txt).unwrap().contains("-all"));
+        assert!(dmarc_of(&txt).unwrap().to_lowercase().contains("p=none"));
+        assert!(spf_of(&[]).is_none());
+    }
+
+    #[test]
+    fn only_present_security_headers_are_listed_and_cookie_values_are_dropped() {
+        let h = vec!["Strict-Transport-Security".to_string(), "X-Foo".into(), "x-frame-options".into()];
+        assert_eq!(present_security_headers(&h), vec!["strict-transport-security", "x-frame-options"]);
+        assert_eq!(cookie_names(&["sid=SECRETVALUE; Path=/; HttpOnly", "sid=other", "theme=dark"]), vec!["sid", "theme"]);
+    }
+
+    #[test]
+    fn robots_lists_disallowed_paths_and_sitemaps_without_fetching_them() {
+        let s = parse_robots("User-agent: *\nDisallow: /admin # private\nDisallow:\nDisallow: /tmp\nSitemap: https://x.test/sitemap.xml\n");
+        assert_eq!(s[0], "2 disallowed path(s)");
+        assert!(s.contains(&"disallow /admin".to_string()) && s.contains(&"sitemap https://x.test/sitemap.xml".to_string()));
+    }
+
+    #[test]
+    fn sitemaps_and_security_txt() {
+        let s = parse_sitemap("<urlset><url><loc>https://a/1</loc></url><url><loc>https://a/2</loc></url></urlset>");
+        assert!(s[0].starts_with("urlset with 2"));
+        assert!(parse_sitemap("<sitemapindex><sitemap><loc>https://a/s1.xml</loc></sitemap></sitemapindex>")[0].starts_with("sitemap index with 1 <loc> entry"));
+        let t = parse_security_txt("# hi\nContact: mailto:sec@x.test\nExpires: 2027-01-01T00:00:00Z\nRandom: no\n");
+        assert_eq!(t.len(), 2);
+    }
+
+    #[test]
+    fn allow_header_flags_state_changing_methods_without_testing_them() {
+        let m = parse_allow("GET, HEAD, options, PUT, delete, GET");
+        assert_eq!(m.allow, vec!["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+        assert_eq!(m.risky, vec!["PUT", "DELETE"]);
+    }
+
+    #[test]
+    fn report_json_keeps_the_field_names_the_front_end_expects() {
+        let r = ReconReport { host: "a".into(), tools: Tool::ALL.to_vec(), dns: Some(DnsRecon::default()), http: Some(HttpRecon::default()), files: vec![FileRecon { path: "/x".into(), found: false, status: None, summary: vec![] }], methods: Some(MethodsRecon::default()), stopped: false };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["tools"], serde_json::json!(["dns", "http", "files", "methods"]));
+        for k in ["addresses", "cname", "ns", "mx", "txt", "caa", "soa", "spf", "dmarc", "errors"] { assert!(v["dns"].get(k).is_some(), "dns.{k}"); }
+        for k in ["chain", "final_url", "status", "title", "server", "powered_by", "content_type", "technologies", "cookies", "security_headers", "errors"] { assert!(v["http"].get(k).is_some(), "http.{k}"); }
+        for k in ["allow", "risky", "errors"] { assert!(v["methods"].get(k).is_some(), "methods.{k}"); }
+        assert!(v["files"][0].get("summary").is_some());
+    }
+
+    #[test]
+    fn text_output_strips_control_characters_from_target_supplied_text() {
+        let r = ReconReport {
+            host: "a.test".into(),
+            tools: vec![Tool::Http],
+            dns: None,
+            http: Some(HttpRecon { title: Some("hello\x1b[2J\x1b[31mevil\r".into()), ..Default::default() }),
+            files: vec![],
+            methods: None,
+            stopped: false,
+        };
+        let t = to_text(&r);
+        assert!(!t.contains('\x1b') && !t.contains('\r'), "{t:?}");
+    }
+}

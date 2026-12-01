@@ -90,3 +90,14 @@ export interface ScanResultView {
   incomplete: boolean; stopped: boolean; kev: number; notes: string[];
 }
 export type ScanDone = { ok: ScanResultView } | { error: string };
+
+export type ReconTool = 'dns' | 'http' | 'files' | 'methods';
+export interface DnsRecon { addresses: string[]; cname: string[]; ns: string[]; mx: string[]; txt: string[]; caa: string[]; soa: string[]; spf: string | null; dmarc: string | null; errors: string[] }
+export interface Hop { url: string; status: number; location: string | null; note: string | null }
+export interface HttpRecon {
+  chain: Hop[]; final_url: string | null; status: number | null; title: string | null; server: string | null; powered_by: string | null;
+  content_type: string | null; technologies: string[]; cookies: string[]; security_headers: string[]; errors: string[];
+}
+export interface FileRecon { path: string; found: boolean; status: number | null; summary: string[] }
+export interface MethodsRecon { allow: string[]; risky: string[]; errors: string[] }
+export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; files: FileRecon[]; methods: MethodsRecon | null; stopped: boolean }

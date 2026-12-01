@@ -12,7 +12,7 @@ async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process", "io-util", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "gzip"] }
 url = "2"
-hickory-resolver = "0.25"
+hickory-resolver = "0.26"
 governor = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import * as mock from './mock';
 import type {
-  DiffView, FindingDetail, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
+  DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
 } from './types';
 
@@ -31,6 +31,7 @@ export const api = {
   runAudit: (pathsIn: string[]): Promise<string> => (inTauri ? invoke('run_audit', { pathsIn }) : later(`(mock) audited ${pathsIn.length} project(s)`, 600)),
   ownershipInfo: (host: string): Promise<OwnershipInfo> => (inTauri ? invoke('get_ownership_info', { host }) : later({ ...mock.OWNERSHIP, hostname: host })),
   checkOwnership: (host: string): Promise<string> => (inTauri ? invoke('check_ownership_cmd', { host }) : later(`(mock) no record found yet for ${host}`, 500)),
+  runRecon: (host: string, tools: ReconTool[]): Promise<ReconReport> => (inTauri ? invoke('run_recon', { host, tools }) : later(mock.mockRecon(host, tools), 700)),
   scanRunning: (): Promise<boolean> => (inTauri ? invoke('scan_running') : later(cancelMock !== null, 10)),
 
   startScan(opts: ScanOptions): Promise<void> {

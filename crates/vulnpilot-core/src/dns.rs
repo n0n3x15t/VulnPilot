@@ -7,6 +7,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 
+use hickory_resolver::proto::rr::{RData, RecordType};
+
 use crate::client::ScopedClient;
 
 #[async_trait]
@@ -15,6 +17,10 @@ pub trait Dns: Send + Sync {
     async fn txt(&self, name: &str) -> Result<Vec<String>>;
     /// A/AAAA addresses of `name`. A missing record is `Ok(vec![])`.
     async fn ips(&self, name: &str) -> Result<Vec<IpAddr>>;
+    /// Records of another type (`MX`, `NS`, `CNAME`, `CAA`, `SOA`), rendered as text. Missing is `Ok(vec![])`.
+    async fn records(&self, _name: &str, _rtype: &str) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
 }
 
 /// The real resolver (hickory, system configuration).
@@ -24,17 +30,21 @@ pub struct SystemDns {
 
 impl SystemDns {
     pub fn new() -> Result<SystemDns> {
-        Ok(SystemDns { inner: hickory_resolver::TokioResolver::builder_tokio()?.build() })
+        Ok(SystemDns { inner: hickory_resolver::TokioResolver::builder_tokio()?.build()? })
     }
 }
 
 #[async_trait]
 impl Dns for SystemDns {
     async fn txt(&self, name: &str) -> Result<Vec<String>> {
-        match self.inner.txt_lookup(name).await {
+        match self.inner.lookup(name, RecordType::TXT).await {
             Ok(lookup) => Ok(lookup
+                .answers()
                 .iter()
-                .map(|txt| txt.txt_data().iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<String>())
+                .filter_map(|r| match &r.data {
+                    RData::TXT(txt) => Some(txt.txt_data.iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<String>()),
+                    _ => None,
+                })
                 .collect()),
             Err(e) if e.is_no_records_found() => Ok(vec![]),
             Err(e) => Err(e.into()),
@@ -44,6 +54,22 @@ impl Dns for SystemDns {
     async fn ips(&self, name: &str) -> Result<Vec<IpAddr>> {
         match self.inner.lookup_ip(name).await {
             Ok(lookup) => Ok(lookup.iter().collect()),
+            Err(e) if e.is_no_records_found() => Ok(vec![]),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    async fn records(&self, name: &str, rtype: &str) -> Result<Vec<String>> {
+        let t = match rtype.to_ascii_uppercase().as_str() {
+            "MX" => RecordType::MX,
+            "NS" => RecordType::NS,
+            "CNAME" => RecordType::CNAME,
+            "CAA" => RecordType::CAA,
+            "SOA" => RecordType::SOA,
+            other => anyhow::bail!("unsupported record type {other}"),
+        };
+        match self.inner.lookup(name, t).await {
+            Ok(lookup) => Ok(lookup.answers().iter().filter(|r| r.record_type() == t).map(|r| r.data.to_string()).collect()),
             Err(e) if e.is_no_records_found() => Ok(vec![]),
             Err(e) => Err(e.into()),
         }
@@ -87,6 +113,19 @@ impl ScopedDns {
         }
         let r = self.inner.ips(name).await;
         self.client.audit("DNS-A", name, "-", check_id, if r.is_ok() { "ok" } else { "ERROR:dns" });
+        r
+    }
+}
+
+impl ScopedDns {
+    pub async fn records(&self, name: &str, rtype: &str, check_id: &str) -> Result<Vec<String>> {
+        let tag = format!("DNS-{}", rtype.to_ascii_uppercase());
+        if !self.allowed(name) {
+            self.client.audit(&tag, name, "-", check_id, "BLOCKED:out-of-scope");
+            anyhow::bail!("blocked: DNS name {name} is not in scope");
+        }
+        let r = self.inner.records(name, rtype).await;
+        self.client.audit(&tag, name, "-", check_id, if r.is_ok() { "ok" } else { "ERROR:dns" });
         r
     }
 }

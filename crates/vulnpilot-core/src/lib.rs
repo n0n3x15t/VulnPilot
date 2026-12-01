@@ -26,6 +26,7 @@ pub mod osv;
 pub mod ownership;
 pub mod paths;
 pub mod pipeline;
+pub mod recon;
 pub mod redact;
 pub mod report;
 pub mod registry;

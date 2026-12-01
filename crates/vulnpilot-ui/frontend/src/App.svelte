@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api } from './lib/api';
-  import { TABS, app, type Tab } from './lib/app.svelte';
+  import { TABS, THEMES, app, loadTheme, type Tab } from './lib/app.svelte';
   import Overview from './screens/Overview.svelte';
   import Targets from './screens/Targets.svelte';
   import Scan from './screens/Scan.svelte';
@@ -9,14 +9,19 @@
   import Packages from './screens/Packages.svelte';
   import Kev from './screens/Kev.svelte';
   import History from './screens/History.svelte';
+  import Recon from './screens/Recon.svelte';
 
   let scopeLine = $state('');
   let kevAlarm = $state(false);
 
   onMount(() => {
+    app.setTheme(loadTheme());
     app.wire();
     // Test/demo hook for the browser build only: ?tab=findings
-    const t = new URLSearchParams(location.search).get('tab');
+    const q = new URLSearchParams(location.search);
+    const th = q.get('theme');
+    if (th && THEMES.some((x) => x.id === th)) app.setTheme(th as (typeof THEMES)[number]['id']);
+    const t = q.get('tab');
     if (t && (TABS as readonly string[]).includes(t)) app.tab = t as Tab;
   });
 
@@ -36,6 +41,7 @@
     const n = Number(e.key);
     if (n >= 1 && n <= TABS.length) app.go(TABS[n - 1]);
     else if (e.key === 's') app.go('scan');
+    else if (e.key === 't') app.nextTheme();
     else if (e.key === '/') {
       e.preventDefault();
       app.go('findings');
@@ -57,7 +63,12 @@
         </button>
       {/each}
     </nav>
-    <span class="dim" style="margin-left:auto;font-size:12px">{scopeLine}</span>
+    <span class="dim scopeline">{scopeLine}</span>
+    <div class="themes" style="margin-left:auto" role="group" aria-label="Theme">
+      {#each THEMES as t (t.id)}
+        <button class="swatch" class:on={app.theme === t.id} style="--dot:{t.dot}" title="{t.label}: {t.note} (t cycles)" aria-label="{t.label} theme" aria-pressed={app.theme === t.id} onclick={() => app.setTheme(t.id)}></button>
+      {/each}
+    </div>
   </header>
 
   <main>
@@ -67,7 +78,8 @@
     {:else if app.tab === 'findings'}<Findings />
     {:else if app.tab === 'packages'}<Packages />
     {:else if app.tab === 'kev'}<Kev />
-    {:else}<History />{/if}
+    {:else if app.tab === 'history'}<History />
+    {:else}<Recon />{/if}
   </main>
 
   {#if app.toast}<div class="toast" role="status">{app.toast}</div>{/if}

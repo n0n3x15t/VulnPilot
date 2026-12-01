@@ -285,3 +285,43 @@ pub async fn run_audit(req: AuditRequest, config_dir: &std::path::Path, mut on_p
     let saved = dep_audit::save_audit(&mut store, &mut outcome)?;
     Ok(AuditResult { report: outcome.report, diff: saved.diff, scan_id: saved.id, unchecked: outcome.unchecked, notes: outcome.notes })
 }
+
+// ---- recon (read-only information gathering; same gates as a scan) ------------------------------------
+
+pub struct ReconRequest {
+    pub scope: Scope,
+    /// As written in scope.yaml.
+    pub host: String,
+    pub tools: Vec<crate::recon::Tool>,
+    pub audit_log: PathBuf,
+    pub token_path: PathBuf,
+    pub system_proxy: bool,
+    pub stop: Arc<AtomicBool>,
+    /// Test hook: a resolver to use instead of the system one (for both the ownership gate and DNS recon).
+    pub resolver: Option<Arc<dyn crate::dns::Dns>>,
+}
+
+/// Same gates as `run_scan`: the host must be in scope and (when required) its ownership proven.
+pub async fn run_recon(req: ReconRequest) -> Result<crate::recon::ReconReport> {
+    let entry = req.scope.find_host(&req.host).cloned().with_context(|| format!("{} is not in the scope file: refusing to touch it", req.host))?;
+    let resolver: Arc<dyn crate::dns::Dns> = match req.resolver.clone() {
+        Some(r) => r,
+        None => Arc::new(SystemDns::new().context("cannot start the DNS resolver")?),
+    };
+    if req.scope.require_ownership_proof {
+        let tokens = TokenStore::load(&req.token_path)?;
+        let Some(token) = tokens.get(entry.hostname()).map(str::to_string) else {
+            anyhow::bail!("no ownership token yet. Run: vulnpilot-cli verify {}", entry.hostname());
+        };
+        let v = ownership::verify_host(resolver.as_ref(), entry.hostname(), &token).await;
+        if !v.is_verified() {
+            anyhow::bail!("ownership not proven ({v:?}). Run: vulnpilot-cli verify {}", entry.hostname());
+        }
+    }
+    let client = ScopedClient::new(
+        req.scope.clone(),
+        ClientOptions { audit_log: Some(req.audit_log.clone()), stop: req.stop.clone(), system_proxy: req.system_proxy, ..Default::default() },
+    )?;
+    let dns = crate::dns::ScopedDns::new(resolver, client.clone());
+    Ok(crate::recon::run(&client, Some(&dns), &entry, &req.tools).await)
+}

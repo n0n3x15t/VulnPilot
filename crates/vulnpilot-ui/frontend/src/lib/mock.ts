@@ -2,7 +2,7 @@
 // Never used inside the real app. The data is invented and includes hostile-looking strings on purpose:
 // the UI must show them as inert text.
 import type {
-  DiffView, FindingDetail, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
+  DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
 } from './types';
 
@@ -146,5 +146,28 @@ export function simulateScan(opts: ScanOptions, emit: (e: ScanEvent) => void, do
     timers.forEach(clearTimeout);
     emit({ type: 'finished', findings: 0, critical: 0, high: 0, stopped: true });
     done({ ok: { scan_id: null, counts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 }, new: 0, resolved: 0, escalated: 0, incomplete: true, stopped: true, kev: 0, notes: ['stopped by you'] } });
+  };
+}
+
+export function mockRecon(host: string, tools: ReconTool[]): ReconReport {
+  const t = tools.length ? tools : (['dns', 'http', 'files', 'methods'] as ReconTool[]);
+  return {
+    host, tools: t, stopped: false,
+    dns: t.includes('dns') ? {
+      addresses: ['192.0.2.7', '2001:db8::7'], cname: [], ns: ['ns1.example-dns.net.', 'ns2.example-dns.net.'], mx: ['10 mail.example.com.'],
+      txt: ['v=spf1 include:_spf.example.net -all', 'google-site-verification=abc'], caa: ['0 issue "letsencrypt.org"'], soa: ['ns1.example-dns.net. hostmaster.example.com. 2026113001 7200 3600 1209600 3600'],
+      spf: 'v=spf1 include:_spf.example.net -all', dmarc: 'v=DMARC1; p=none', errors: [],
+    } : null,
+    http: t.includes('http') ? {
+      chain: [{ url: `http://${host}/`, status: 301, location: `https://${host}/`, note: null }, { url: `https://${host}/`, status: 302, location: 'https://evil.invalid/<script>alert(1)</script>', note: 'not followed: blocked: evil.invalid is not in scope' }],
+      final_url: null, status: null, title: null, server: 'nginx/1.18.0', powered_by: 'PHP/7.4.3', content_type: 'text/html',
+      technologies: ['nginx 1.18.0 (Server header)', 'PHP 7.4.3 (X-Powered-By header)'], cookies: ['PHPSESSID'], security_headers: ['strict-transport-security', 'x-content-type-options'], errors: [],
+    } : null,
+    files: t.includes('files') ? [
+      { path: '/robots.txt', found: true, status: 200, summary: ['2 disallowed path(s)', 'disallow /admin', 'disallow /tmp', 'sitemap https://' + host + '/sitemap.xml'] },
+      { path: '/sitemap.xml', found: false, status: 404, summary: [] },
+      { path: '/.well-known/security.txt', found: true, status: 200, summary: ['Contact: mailto:security@example.com', 'Expires: 2027-01-01T00:00:00Z'] },
+    ] : [],
+    methods: t.includes('methods') ? { allow: ['GET', 'HEAD', 'OPTIONS', 'PUT'], risky: ['PUT'], errors: [] } : null,
   };
 }

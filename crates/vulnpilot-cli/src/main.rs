@@ -113,6 +113,17 @@ enum Command {
     Sync,
     /// Print the DNS TXT record that proves you own a host, and check whether it is published
     Verify { host: String },
+    /// Read-only recon of an in-scope host: DNS records, HTTP fingerprint and redirect chain,
+    /// robots/sitemap/security.txt, advertised methods. Same scope, ownership, rate limit and audit log as a scan.
+    Recon {
+        host: String,
+        /// Comma-separated subset of: dns,http,files,methods (default: all).
+        #[arg(long, value_delimiter = ',')]
+        tools: Vec<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// List past scans, with what changed in each
     History {
         /// Only scans that included this host
@@ -219,6 +230,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     let db_path = cli.db.clone().unwrap_or_else(paths::db_path);
     match cli.command {
         Command::Verify { host } => verify(&Scope::load(&cli.scope)?, &host).await,
+        Command::Recon { host, tools, json } => recon_cmd(Scope::load(&cli.scope)?, host, tools, json).await,
         Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates } => {
             let scope = Scope::load(&cli.scope)?;
             scan(scope, ScanArgs { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates, db_path }).await
@@ -279,6 +291,41 @@ async fn verify(scope: &Scope, host: &str) -> Result<ExitCode> {
             Ok(ExitCode::from(1))
         }
     }
+}
+
+async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -> Result<ExitCode> {
+    use vulnpilot_core::recon::Tool;
+    let tools: Vec<Tool> = if tools.is_empty() {
+        Tool::ALL.to_vec()
+    } else {
+        tools.iter().map(|t| Tool::parse(t).with_context(|| format!("unknown recon tool `{t}` (use dns, http, files, methods)"))).collect::<Result<_>>()?
+    };
+    let stop = new_stop_flag();
+    {
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+    let report = vulnpilot_core::pipeline::run_recon(vulnpilot_core::pipeline::ReconRequest {
+        scope,
+        host,
+        tools,
+        audit_log: paths::audit_log_path(),
+        token_path: token_path(),
+        system_proxy: false,
+        stop,
+        resolver: None,
+    })
+    .await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", vulnpilot_core::recon::to_text(&report));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 // ---- scan -------------------------------------------------------------------------------------------------

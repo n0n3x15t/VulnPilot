@@ -324,10 +324,29 @@ in `scope.yaml`.
 **TLS behind a corporate proxy:** feeds and scans trust the platform certificate store (macOS Keychain; `SSL_CERT_FILE`
 on Linux) as well as the bundled roots, so a TLS-inspecting proxy whose CA is installed works.
 
+## Recon tools (`recon`)
+
+```bash
+vulnpilot-cli recon app.example.com                 # everything below
+vulnpilot-cli recon app.example.com --tools dns,http --json
+```
+
+Read-only information gathering about an **in-scope** host, behind the same gates as a scan (scope file, ownership proof,
+rate limit, stop flag, audit log). `dns`: A/AAAA, CNAME, NS, MX, TXT, CAA, SOA, SPF and DMARC. `http`: the home page,
+the redirect chain (walked hop by hop; an off-scope hop is shown and **not followed**), title, server, detected technology,
+cookie *names*, and which security headers are present. `files`: `robots.txt`, `sitemap.xml`, `/.well-known/security.txt`
+(listed disallowed paths are never fetched). `methods`: one `OPTIONS` request; advertised `PUT`/`DELETE` etc. are flagged,
+never tried. Output from the target has terminal control characters stripped.
+
+Left out on purpose, because each would reach names or ports the scope file does not list: subdomain brute-forcing,
+certificate-transparency lookups, port scanning, raw TLS probing.
+
 ## Desktop app (Phase 5)
 
 A Tauri v2 app (Rust shell + Svelte/Vite/TypeScript front end) in the "cinematic terminal" design. Screens:
-`1 overview`, `2 targets`, `3 scan`, `4 findings`, `5 packages`, `6 kev`, `7 history`. Keys: `1`-`7` switch, `s` scans, `/` searches findings.
+`1 overview`, `2 targets`, `3 scan`, `4 findings`, `5 packages`, `6 kev`, `7 history`, `8 recon`. Keys: `1`-`8` switch, `s` scans, `/` searches findings, `t` cycles the theme.
+
+**Themes** (the dots at the top right; remembered between runs): `terminal` (green on black), `amber` (CRT), `midnight` (blue on navy), and `paper` (a light theme). All colours come from CSS variables, so adding one is one block in `app.css`.
 
 - **No logic in the shell.** `crates/vulnpilot-core/src/ui_api.rs` holds every view model and query (ranked findings,
   per-host diffs, KEV matches, package rows, report rendering) with unit tests. The `#[tauri::command]` functions in
@@ -346,6 +365,8 @@ Develop in a browser with mock data (no Rust needed):
 ```bash
 cd crates/vulnpilot-ui/frontend && npm install && npm run dev      # http://localhost:5173
 npm run check && npm test                                          # svelte-check + vitest
+npm run build && npx vite preview --port 4173 &                    # then, with Playwright installed:
+node e2e/ui.e2e.cjs                                                # 17 browser checks (keys, filters, sorting, scan, themes, overflow)
 ```
 
 Run or build the real app on your Mac (needs Xcode Command Line Tools: `xcode-select --install`):
