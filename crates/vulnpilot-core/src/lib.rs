@@ -10,13 +10,18 @@ pub mod audit;
 pub mod check;
 pub mod checks;
 pub mod client;
+pub mod dns;
 pub mod model;
 pub mod ownership;
 pub mod paths;
 pub mod redact;
 pub mod report;
+pub mod render;
 pub mod scanner;
 pub mod scope;
+pub mod scoring;
+pub mod threat;
+pub mod util;
 
 pub use client::{ActiveCap, ClientError, ClientOptions, ScopedClient, ScopedResponse};
 pub use model::{Evidence, Finding, Severity, Tier};

@@ -8,8 +8,10 @@ use time::OffsetDateTime;
 
 use crate::check::{default_registry, Check, CheckContext};
 use crate::client::ScopedClient;
+use crate::dns::{Dns, ScopedDns};
 use crate::model::{Finding, Tier};
 use crate::scope::HostEntry;
+use crate::threat::ThreatData;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostResult {
@@ -26,15 +28,28 @@ pub struct Scanner {
     client: ScopedClient,
     registry: Vec<Box<dyn Check>>,
     active: bool,
+    dns: Option<ScopedDns>,
+    threat: Arc<ThreatData>,
 }
 
 impl Scanner {
     pub fn new(client: ScopedClient, active: bool) -> Self {
-        Scanner { client, registry: default_registry(), active }
+        Self::with_registry(client, active, default_registry())
     }
 
     pub fn with_registry(client: ScopedClient, active: bool, registry: Vec<Box<dyn Check>>) -> Self {
-        Scanner { client, registry, active }
+        Scanner { client, registry, active, dns: None, threat: Arc::new(ThreatData::seed()) }
+    }
+
+    /// Give checks DNS access. The resolver is wrapped so it can only ever query in-scope names.
+    pub fn with_dns(mut self, resolver: Arc<dyn Dns>) -> Self {
+        self.dns = Some(ScopedDns::new(resolver, self.client.clone()));
+        self
+    }
+
+    pub fn with_threat(mut self, threat: Arc<ThreatData>) -> Self {
+        self.threat = threat;
+        self
     }
 
     pub async fn scan_host(&self, host: &HostEntry) -> HostResult {
@@ -55,7 +70,9 @@ impl Scanner {
 
         let active_here = self.active && host.active_ok;
         let cap = if active_here { self.client.active_cap() } else { None };
-        let ctx = CheckContext::new(self.client.clone(), host.clone(), cap);
+        let ctx = CheckContext::new(self.client.clone(), host.clone(), cap)
+            .with_dns(self.dns.clone())
+            .with_threat(self.threat.clone());
 
         for check in &self.registry {
             if self.client.is_stopped() {

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use async_trait::async_trait;
+use crate::dns::Dns;
 
 pub const PRIMARY_LABEL: &str = "vulnpilot-verify";
 pub const ALT_LABEL: &str = "_vulnpilot";
@@ -66,36 +66,6 @@ pub fn record_names(hostname: &str) -> [String; 2] {
     [format!("{PRIMARY_LABEL}.{hostname}"), format!("{ALT_LABEL}.{hostname}")]
 }
 
-#[async_trait]
-pub trait TxtResolver: Send + Sync {
-    /// All TXT strings at `name`. A missing record is `Ok(vec![])`, not an error.
-    async fn txt(&self, name: &str) -> Result<Vec<String>>;
-}
-
-pub struct DnsResolver {
-    inner: hickory_resolver::TokioResolver,
-}
-
-impl DnsResolver {
-    pub fn system() -> Result<DnsResolver> {
-        Ok(DnsResolver { inner: hickory_resolver::TokioResolver::builder_tokio()?.build() })
-    }
-}
-
-#[async_trait]
-impl TxtResolver for DnsResolver {
-    async fn txt(&self, name: &str) -> Result<Vec<String>> {
-        match self.inner.txt_lookup(name).await {
-            Ok(lookup) => Ok(lookup
-                .iter()
-                .map(|txt| txt.txt_data().iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<String>())
-                .collect()),
-            Err(e) if e.is_no_records_found() => Ok(vec![]),
-            Err(e) => Err(e.into()),
-        }
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verification {
     Verified { record: String },
@@ -112,7 +82,7 @@ impl Verification {
     }
 }
 
-pub async fn verify_host(resolver: &dyn TxtResolver, hostname: &str, token: &str) -> Verification {
+pub async fn verify_host(resolver: &dyn Dns, hostname: &str, token: &str) -> Verification {
     let mut saw_record = false;
     let mut last_err = None;
     for name in record_names(hostname) {
@@ -142,14 +112,17 @@ mod tests {
 
     struct Mock(HashMap<String, Result<Vec<String>, String>>);
 
-    #[async_trait]
-    impl TxtResolver for Mock {
+    #[async_trait::async_trait]
+    impl Dns for Mock {
         async fn txt(&self, name: &str) -> Result<Vec<String>> {
             match self.0.get(name) {
                 Some(Ok(v)) => Ok(v.clone()),
                 Some(Err(e)) => Err(anyhow::anyhow!(e.clone())),
                 None => Ok(vec![]),
             }
+        }
+        async fn ips(&self, _name: &str) -> Result<Vec<std::net::IpAddr>> {
+            Ok(vec![])
         }
     }
 

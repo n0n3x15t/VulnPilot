@@ -1,13 +1,15 @@
 //! The `Check` trait, the context checks run with, and the registry.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use url::Url;
 
 use crate::client::{ActiveCap, ScopedClient};
+use crate::dns::ScopedDns;
 use crate::model::{Finding, Tier};
 use crate::scope::HostEntry;
+use crate::threat::ThreatData;
 
 /// Everything a check gets. Note: the only HTTP access is `client` (a `ScopedClient`).
 pub struct CheckContext {
@@ -15,12 +17,33 @@ pub struct CheckContext {
     pub host: HostEntry,
     /// Present only when `--active` was passed (and the scanner already verified `host.active_ok`).
     pub active: Option<ActiveCap>,
+    /// Scope-guarded DNS, when a resolver is configured.
+    pub dns: Option<ScopedDns>,
+    /// Local CVE / KEV / EPSS data.
+    pub threat: Arc<ThreatData>,
     errors: Mutex<Vec<String>>,
 }
 
 impl CheckContext {
     pub fn new(client: ScopedClient, host: HostEntry, active: Option<ActiveCap>) -> Self {
-        CheckContext { client, host, active, errors: Mutex::new(Vec::new()) }
+        CheckContext {
+            client,
+            host,
+            active,
+            dns: None,
+            threat: Arc::new(ThreatData::seed()),
+            errors: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn with_dns(mut self, dns: Option<ScopedDns>) -> Self {
+        self.dns = dns;
+        self
+    }
+
+    pub fn with_threat(mut self, threat: Arc<ThreatData>) -> Self {
+        self.threat = threat;
+        self
     }
 
     pub fn base(&self) -> Url {
@@ -62,5 +85,11 @@ pub fn default_registry() -> Vec<Box<dyn Check>> {
         Box::new(crate::checks::security_headers::SecurityHeaders),
         Box::new(crate::checks::cors::CorsWildcardCredentials),
         Box::new(crate::checks::exposed_files::ExposedFiles),
+        Box::new(crate::checks::cookie_flags::CookieFlags),
+        Box::new(crate::checks::software_fingerprint::SoftwareFingerprint),
+        Box::new(crate::checks::wp_user_enum::WpUserEnum),
+        Box::new(crate::checks::email_dns::EmailDns),
+        Box::new(crate::checks::origin_exposure::OriginExposure),
+        Box::new(crate::checks::info_disclosure::InfoDisclosure),
     ]
 }

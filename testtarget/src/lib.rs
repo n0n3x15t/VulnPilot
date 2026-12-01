@@ -15,10 +15,20 @@ use tokio::task::JoinHandle;
 /// The fake secret served at `/.env`. Tests assert that it never appears in any report.
 pub const DB_PASSWORD: &str = "hunter2-S3cr3t!!";
 
+/// Fake live Stripe key served in `app.js`. Assembled at runtime so no secret-shaped literal sits in
+/// the repository. Tests assert it never appears in any report.
+pub fn fake_stripe_key() -> String {
+    ["sk", "live", "TESTONLYabcdefghijkl0123"].join("_")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Weak,
     Hardened,
+    /// Looks like a CDN edge in front of a shop (sends `cf-ray`).
+    CdnFront,
+    /// The shop's origin server, answering directly with no CDN headers.
+    Origin,
 }
 
 pub struct TestServer {
@@ -82,16 +92,50 @@ async fn handle(State(mode): State<Mode>, req: Request) -> Response {
             h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
             h.insert("x-frame-options", HeaderValue::from_static("DENY"));
             h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+            h.insert(
+                header::SET_COOKIE,
+                HeaderValue::from_static("__Host-sid=9f86d081884c7d659a2feaa0c55ad015; Secure; HttpOnly; SameSite=Strict; Path=/"),
+            );
             r
         }
         (Mode::Hardened, _) => not_found(),
 
+        (Mode::CdnFront, "/") | (Mode::Origin, "/") => {
+            let mut r = resp(StatusCode::OK, "text/html", "<!doctype html><html><head><title>Acme Shop</title></head><body>shop</body></html>");
+            if mode == Mode::CdnFront {
+                r.headers_mut().insert("cf-ray", HeaderValue::from_static("8a1b2c3d4e5f6a7b-LHR"));
+                r.headers_mut().insert(header::SERVER, HeaderValue::from_static("cloudflare"));
+            } else {
+                r.headers_mut().insert(header::SERVER, HeaderValue::from_static("nginx"));
+            }
+            r
+        }
+        (Mode::CdnFront, _) | (Mode::Origin, _) => not_found(),
+
         // ---- weak mode ----
+        (Mode::Weak, "/") if query.contains("rest_route=/wp/v2/users") => resp(
+            StatusCode::OK,
+            "application/json",
+            r#"[{"id":1,"name":"Ada","slug":"admin"},{"id":2,"name":"Bob","slug":"bobby"}]"#,
+        ),
+        (Mode::Weak, "/") if query.contains("author=1") => {
+            let mut r = resp(StatusCode::MOVED_PERMANENTLY, "text/plain", "moved");
+            r.headers_mut().insert(header::LOCATION, HeaderValue::from_static("/author/admin/"));
+            r
+        }
+        (Mode::Weak, "/author/admin/") => resp(StatusCode::OK, "text/html", "<html><head><title>admin</title></head><body>posts</body></html>"),
+        (Mode::Weak, "/feed/") => resp(
+            StatusCode::OK,
+            "application/rss+xml",
+            "<?xml version=\"1.0\"?><rss><channel><generator>https://wordpress.org/?v=6.1.1</generator></channel></rss>",
+        ),
         (Mode::Weak, "/") => {
             let mut r = resp(
                 StatusCode::OK,
                 "text/html",
                 r#"<!doctype html><html><head><title>weak</title>
+<meta name="generator" content="WordPress 6.1.1" />
+<link rel="stylesheet" href="/wp-content/plugins/akismet/a.css?ver=4.0.1">
 <script src="/static/app.js"></script>
 <script src="https://cdn.other.invalid/lib.js"></script></head><body>welcome</body></html>"#,
             );
@@ -100,7 +144,14 @@ async fn handle(State(mode): State<Mode>, req: Request) -> Response {
             r.headers_mut().insert(header::SERVER, HeaderValue::from_static("Apache/2.4.49 (Unix)"));
             r
         }
-        (Mode::Weak, "/static/app.js") => resp(StatusCode::OK, "application/javascript", "console.log('app');\n//# sourceMappingURL=app.js.map"),
+        (Mode::Weak, "/static/app.js") => resp(
+            StatusCode::OK,
+            "application/javascript",
+            format!(
+                "console.log('app');\nconst stripeKey = \"{}\";\nfetch(\"https://login.microsoftonline.com/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/oauth2/v2.0/authorize?client_id=x&redirect_uri=https%3A%2F%2Fapp.example.invalid%2Fcb&state=1234\");\n//# sourceMappingURL=app.js.map",
+                fake_stripe_key()
+            ),
+        ),
         (Mode::Weak, "/static/app.js.map") => resp(
             StatusCode::OK,
             "application/json",

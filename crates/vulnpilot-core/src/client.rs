@@ -168,6 +168,11 @@ impl ScopedClient {
         self.inner.scope.find(url).is_some()
     }
 
+    /// Write an audit line for a non-HTTP action (DNS lookups).
+    pub fn audit(&self, method: &str, host: &str, path: &str, check_id: &str, outcome: &str) {
+        self.inner.audit.record(method, host, path, check_id, outcome);
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.inner.stop.load(Ordering::Relaxed)
     }

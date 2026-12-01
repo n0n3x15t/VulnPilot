@@ -4,10 +4,11 @@ A **defensive** external vulnerability scanner for web properties you are author
 It detects common exposure classes, explains the fix, and (in later phases) scores, tracks and re-scans.
 **Detect and advise only. It never exploits.**
 
-> Status: **Phase 0** of 5. Workspace, core model, scope + ownership proof, the `ScopedClient` choke
-> point, three passive checks, JSON report, `scan`/`verify` CLI, and the `testtarget` server.
-> Later phases (more checks, scoring, HTML/MD reports, SQLite history, alerts, launchd, OSV
-> dependency audit, CISA KEV tracker, Nuclei, Tauri UI) are not built yet.
+> Status: **Phase 1** of 5 done. Phase 0 (scope, ownership proof, `ScopedClient` choke point, CLI,
+> `testtarget`) plus Phase 1: all nine passive checks, scoring with the KEV override, and
+> HTML / Markdown / JSON reports.
+> Not built yet: SQLite history, diff and alerts, launchd (Phase 2); OSV dependency audit and the CISA
+> KEV tracker / `sync` (Phase 3); active checks and Nuclei (Phase 4); the Tauri desktop app (Phase 5).
 
 ## Safety rules, enforced in code
 
@@ -18,6 +19,7 @@ It detects common exposure classes, explains the fix, and (in later phases) scor
 | Rate-limited, polite | Global token bucket (default 5 req/s, evenly spaced), per-host concurrency cap, honest `User-Agent`, timeouts, 1 MiB response cap, stop flag (Ctrl-C). |
 | Audit log | One line per request attempt (timestamp, method, host, path, check id, outcome), including blocked ones. Paths only, never query strings. |
 | No secret leakage | `Evidence::new` redacts and truncates snippets; findings say `DB_PASSWORD present (len 16)`, never the value. |
+| DNS stays in scope | Checks get a `ScopedDns` that only queries an in-scope host or a label under one (`_dmarc.<host>`), and audit-logs every lookup. |
 | Ownership proof | With `require_ownership_proof: true` (the default), a host is skipped until DNS TXT `vulnpilot-verify.<host>` (or `_vulnpilot.<host>`) contains the local token. Lookup failures also fail closed. |
 
 Checks only ever receive a `ScopedClient`; none build their own HTTP client.
@@ -48,7 +50,7 @@ hosts:
   - host: 127.0.0.1:8088
     scheme: http
 EOF
-cargo run -p vulnpilot-cli -- scan --all
+cargo run -p vulnpilot-cli -- scan --all --report json,md,html
 ```
 
 For a real host, copy `scope.example.yaml`, then:
@@ -64,11 +66,51 @@ incomplete (a host was skipped, unreachable or stopped, so "no findings" is not 
 Local files: tokens in `~/.config/vulnpilot/tokens.json` (mode 0600), audit log in
 `~/Library/Logs/vulnpilot/audit.log`. Set `VULNPILOT_HOME` to relocate both.
 
-## Phase 0 checks
+## Checks (all passive: read-only GETs and DNS lookups)
 
 * `security-headers`: missing CSP, HSTS (HTTPS only), X-Content-Type-Options, X-Frame-Options / `frame-ancestors`, Referrer-Policy.
 * `cors-wildcard-credentials`: reflected origin or `*` with `Access-Control-Allow-Credentials: true`.
 * `exposed-files`: `.git/config`, `.env`, `wp-config.php.bak/.save`, `debug.log`, source maps found from script tags, `openapi.json`, `/api/health`, `/server-status`. A 200 alone is not enough; each path needs telltale content. Critical if it contains secret markers, else Medium.
+* `cookie-flags`: missing `Secure` (HTTPS only) / `HttpOnly` / `SameSite`; a session cookie whose value looks static or guessable (readable, contains `admin`/`session`, low entropy, or a short number) is High. Cookie values are never shown.
+* `software-fingerprint`: versions from `Server` / `X-Powered-By`, the `generator` meta tag, WordPress `/feed/` and `readme.html`, and plugin asset URLs, mapped to CVEs from the **local** data file. A component with no record is Info and the finding says that is not proof it is safe.
+* `wp-user-enum`: `/?rest_route=/wp/v2/users` and `/?author=1`; usernames are masked in evidence.
+* `email-dns`: weak or missing DMARC (`p=none`, no `rua`) and SPF (`+all`, `?all`, no `all`, duplicates). It does not chase `include:` targets, because those are other people's domains and outside scope, and a subdomain may inherit DMARC from its parent (the finding says so).
+* `origin-exposure`: if a host is behind a CDN (judged from response headers), another **in-scope** host that serves the same site with no CDN headers is flagged as a reachable origin. Put suspected origin hostnames in `scope.yaml` to have them checked.
+* `info-disclosure`: homepage and same-host JavaScript for cloud/provider keys, tenant IDs, OAuth redirect URIs and non-random `state`. Findings give the kind, file and length, never the value.
+
+## Scoring
+
+```
+score = base[severity] x exposure x sensitivity x exploit
+  base      Critical 10 · High 7.5 · Medium 5 · Low 2.5 · Info 1
+  exposure  internet 1.0 · internal 0.5          (from scope.yaml)
+  sensitivity high 1.2 · medium 1.0 · low 0.8    (from scope.yaml)
+  exploit   KEV member 1.5, else 1 + EPSS, else 1.0
+```
+
+**KEV overrides everything:** a finding whose CVE is in the CISA KEV catalog ranks above every other
+finding, whatever its score, and is labelled "fix ASAP: exploited in the wild".
+
+KEV and EPSS come from a local file, `<config dir>/threat-data.json` (or `--threat-data`), which
+`sync` will populate in Phase 3. Until then the file is optional: with no data, scoring uses severity,
+exposure and sensitivity only, the report says so, and nothing can be flagged as KEV. Format:
+
+```json
+{ "kev":  { "CVE-2021-41773": { "due_date": "2021-12-01", "required_action": "Apply updates." } },
+  "epss": { "CVE-2021-42013": 0.97 },
+  "cves": [ { "id": "CVE-0000-0000", "product": "nginx", "introduced": "1.0.0", "fixed": "1.2.3",
+              "severity": "high", "summary": "..." } ] }
+```
+
+A two-entry CVE seed (Apache 2.4.49/2.4.50) is bundled so `software-fingerprint` can be demonstrated and
+regression-tested. It is **not** coverage: real coverage arrives via `sync` (Phase 3), OSV, and Nuclei (Phase 4).
+
+## Reports
+
+`--report json,md,html` writes `vulnpilot-scan-<time>.{json,md,html}`. The HTML report is a single printable
+file (no scripts, no external resources): severity counts, a ranked index, then per-finding evidence and the
+recommended fix. Scan output is untrusted (it mirrors what sites return), so HTML is auto-escaped and
+Markdown is escaped by hand.
 
 ## Honest limits
 

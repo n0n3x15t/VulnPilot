@@ -75,7 +75,8 @@ async fn weak_target_yields_the_expected_findings() {
     }
 
     assert!(rep.has_blocking());
-    assert_eq!(rep.count(Severity::Critical), 1);
+    // `.env` with secrets, plus CVE-2021-42013 on Apache/2.4.49 from the Phase 1 fingerprint check
+    assert_eq!(rep.count(Severity::Critical), 2);
 }
 
 #[tokio::test]

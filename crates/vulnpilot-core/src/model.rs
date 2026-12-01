@@ -70,8 +70,14 @@ pub struct Finding {
     pub evidence: Evidence,
     pub remediation: String,
     pub cve: Option<String>,
-    /// Filled by the scoring engine (Phase 1). 0.0 until then.
+    /// Filled by the scoring engine. 0.0 until scored.
     pub score: f32,
+    /// The finding's CVE is in the CISA KEV catalog: exploited in the wild, fix ASAP.
+    #[serde(default)]
+    pub kev: bool,
+    /// EPSS probability (0..1) when known.
+    #[serde(default)]
+    pub epss: Option<f32>,
     #[serde(with = "time::serde::rfc3339")]
     pub first_seen: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -102,6 +108,8 @@ impl Finding {
             remediation: remediation.into(),
             cve: None,
             score: 0.0,
+            kev: false,
+            epss: None,
             first_seen: now,
             last_seen: now,
         }

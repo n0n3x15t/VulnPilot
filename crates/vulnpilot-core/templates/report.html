@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VulnPilot scan report · {{ started }}</title>
+<style>
+  :root { --ink:#16181d; --muted:#5a6070; --line:#d9dce3; --paper:#ffffff; --bg:#f4f5f7;
+          --crit:#b3111d; --high:#c4500f; --med:#8a6a00; --low:#1d5fb4; --info:#5a6070; --kev:#7a0a12; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 40px 24px 80px; background: var(--paper); }
+  h1 { font-size: 30px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 20px; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); }
+  h3 { font-size: 17px; margin: 0 0 6px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .meta td:first-child { width: 160px; color: var(--muted); }
+  .counts { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 8px 0 0; }
+  .count { border: 1px solid var(--line); border-top: 4px solid var(--info); padding: 10px 12px; }
+  .count b { display: block; font-size: 26px; line-height: 1.1; }
+  .count span { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .count.critical { border-top-color: var(--crit); } .count.high { border-top-color: var(--high); }
+  .count.medium { border-top-color: var(--med); } .count.low { border-top-color: var(--low); }
+  .sev { display:inline-block; padding: 1px 8px; border-radius: 3px; font-size: 12px; font-weight: 700; color:#fff; background: var(--info); }
+  .sev.critical { background: var(--crit); } .sev.high { background: var(--high); }
+  .sev.medium { background: var(--med); } .sev.low { background: var(--low); }
+  .kev { display:inline-block; padding: 1px 8px; border-radius: 3px; font-size: 12px; font-weight: 700; color:#fff; background: var(--kev); }
+  .banner { border: 1px solid var(--kev); border-left: 6px solid var(--kev); background: #fbeeee; padding: 10px 14px; margin: 18px 0; }
+  .note { border-left: 4px solid var(--line); background: #fafafa; padding: 8px 12px; color: var(--muted); margin: 12px 0; font-size: 14px; }
+  .finding { border: 1px solid var(--line); margin: 18px 0; padding: 16px 18px; page-break-inside: avoid; }
+  .finding.kev-f { border-left: 6px solid var(--kev); }
+  .fhead { display:flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; }
+  .fid { font-family: ui-monospace,Menlo,Consolas,monospace; color: var(--muted); font-size: 13px; }
+  dl { display: grid; grid-template-columns: 130px 1fr; gap: 4px 12px; margin: 10px 0; font-size: 14px; }
+  dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+  .mono, pre, code { font-family: ui-monospace,Menlo,Consolas,monospace; font-size: 13px; }
+  pre { background: #f0f1f4; border: 1px solid var(--line); padding: 10px 12px; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .fix { background: #eef6ef; border-left: 4px solid #2f7d3a; padding: 10px 12px; margin-top: 10px; white-space: pre-wrap; }
+  footer { margin-top: 48px; color: var(--muted); font-size: 12px; }
+  @media (max-width: 640px) { .counts { grid-template-columns: repeat(2, 1fr); } dl { grid-template-columns: 1fr; } }
+  @media print { body { background:#fff; } main { padding: 0; max-width: none; } .finding { break-inside: avoid; } a { color: inherit; text-decoration: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>External Vulnerability Assessment</h1>
+  <p class="sub">VulnPilot scan report · detect-and-advise, no exploitation</p>
+
+  <table class="meta">
+    <tr><td>Scan started</td><td>{{ started }}</td></tr>
+    <tr><td>Scan finished</td><td>{{ finished }}</td></tr>
+    <tr><td>Mode</td><td>{{ mode }}</td></tr>
+    <tr><td>Hosts scanned</td><td>{% for h in hosts %}<span class="mono">{{ h }}</span>{% if !loop.last %}, {% endif %}{% endfor %}{% if hosts.is_empty() %}none{% endif %}</td></tr>
+    <tr><td>Total findings</td><td>{{ total }}</td></tr>
+  </table>
+
+  {% if kev_count > 0 %}
+  <div class="banner"><strong>{{ kev_count }} finding(s) involve vulnerabilities exploited in the wild (CISA KEV). Fix these first.</strong></div>
+  {% endif %}
+  {% if let Some(n) = scoring_note %}<div class="note">{{ n }}</div>{% endif %}
+
+  <h2>Summary</h2>
+  <div class="counts">
+    {% for c in counts %}<div class="count {{ c.class }}"><b>{{ c.n }}</b><span>{{ c.label }}</span></div>{% endfor %}
+  </div>
+
+  {% for s in skipped %}<div class="note"><strong>Not scanned:</strong> <span class="mono">{{ s.host }}</span>: {{ s.reason }}</div>{% endfor %}
+  {% for e in host_errors %}<div class="note"><strong>Incomplete:</strong> <span class="mono">{{ e.host }}</span>: {{ e.error }}</div>{% endfor %}
+
+  <h2>Findings index (fix first)</h2>
+  {% if findings.is_empty() %}<p>No findings.</p>{% else %}
+  <table>
+    <thead><tr><th>ID</th><th>Severity</th><th>Score</th><th>Finding</th><th>Endpoint</th></tr></thead>
+    <tbody>
+    {% for f in findings %}
+      <tr>
+        <td class="mono" style="white-space:nowrap"><a href="#{{ f.id }}">{{ f.id }}</a></td>
+        <td><span class="sev {{ f.sev_class }}">{{ f.sev_label }}</span>{% if f.kev %} <span class="kev">KEV</span>{% endif %}</td>
+        <td class="mono">{{ f.score }}</td>
+        <td>{{ f.title }}</td>
+        <td class="mono">{{ f.host }}{{ f.endpoint }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <h2>Finding details</h2>
+  {% for f in findings %}
+  <section class="finding{% if f.kev %} kev-f{% endif %}" id="{{ f.id }}">
+    <div class="fhead">
+      <span class="fid">{{ f.id }}</span>
+      <span class="sev {{ f.sev_class }}">{{ f.sev_label }}</span>
+      {% if f.kev %}<span class="kev">FIX ASAP · exploited in the wild</span>{% endif %}
+      <h3>{{ f.title }}</h3>
+    </div>
+    <dl>
+      <dt>Host</dt><dd class="mono">{{ f.host }}</dd>
+      <dt>Endpoint</dt><dd class="mono">{{ f.endpoint }}</dd>
+      <dt>Check</dt><dd class="mono">{{ f.check_id }} ({{ f.tier }})</dd>
+      <dt>Score</dt><dd>{{ f.score }}</dd>
+      {% if let Some(c) = f.cve %}<dt>CVE</dt><dd class="mono">{{ c }}</dd>{% endif %}
+      <dt>First seen</dt><dd>{{ f.first_seen }}</dd>
+    </dl>
+    <strong>Evidence</strong>
+    <pre>{{ f.request }}</pre>
+    <div>{{ f.note }}</div>
+    {% if let Some(s) = f.snippet %}<pre>{{ s }}</pre>{% endif %}
+    <div class="fix"><strong>Recommended fix.</strong> {{ f.remediation }}</div>
+  </section>
+  {% endfor %}
+  {% endif %}
+
+  <h2>Limits of this report</h2>
+  <p>Automated scanning finds broad, known and pattern-detectable problems. It does not reliably find business-logic
+  flaws such as privilege escalation by self-registration, mass assignment or broken object-level access control;
+  those need manual testing. Secret values found during scanning are never reproduced here.</p>
+  <footer>Generated by VulnPilot {{ version }}.</footer>
+</main>
+</body>
+</html>

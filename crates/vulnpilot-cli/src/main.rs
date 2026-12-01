@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -10,11 +11,15 @@ use time::format_description::well_known::Rfc3339;
 
 use vulnpilot_core::client::{ClientOptions, ScopedClient};
 use vulnpilot_core::model::Severity;
-use vulnpilot_core::ownership::{self, DnsResolver, TokenStore};
+use vulnpilot_core::dns::SystemDns;
+use vulnpilot_core::ownership::{self, TokenStore};
 use vulnpilot_core::paths;
+use vulnpilot_core::render;
 use vulnpilot_core::report::{ScanReport, Skipped};
 use vulnpilot_core::scanner::{new_stop_flag, now, Scanner};
 use vulnpilot_core::scope::{HostEntry, Scope};
+use vulnpilot_core::scoring;
+use vulnpilot_core::threat::ThreatData;
 
 #[derive(Parser)]
 #[command(name = "vulnpilot-cli", version, about = "Defensive external vulnerability scanner (detect and advise; never exploits)")]
@@ -40,9 +45,12 @@ enum Command {
         /// Allow active-tier checks on hosts with `active_ok: true`
         #[arg(long)]
         active: bool,
-        /// Report formats to write
+        /// Report formats to write: json, md, html (comma-separated)
         #[arg(long, value_delimiter = ',', default_value = "json")]
         report: Vec<ReportFormat>,
+        /// Local KEV/EPSS/CVE data file (default: <config dir>/threat-data.json). Optional.
+        #[arg(long)]
+        threat_data: Option<PathBuf>,
         /// Directory for reports
         #[arg(long, default_value = "reports")]
         out: PathBuf,
@@ -62,6 +70,8 @@ enum Command {
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
 enum ReportFormat {
     Json,
+    Md,
+    Html,
 }
 
 #[tokio::main]
@@ -84,8 +94,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     let scope = Scope::load(&cli.scope)?;
     match cli.command {
         Command::Verify { host } => verify(&scope, &host).await,
-        Command::Scan { all, host, active, report, out, audit_log, system_proxy } => {
-            scan(scope, all, host, active, report, out, audit_log, system_proxy).await
+        Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy } => {
+            scan(scope, all, host, active, report, threat_data, out, audit_log, system_proxy).await
         }
     }
 }
@@ -106,7 +116,7 @@ async fn verify(scope: &Scope, host: &str) -> Result<ExitCode> {
     println!("  {primary}.  TXT  \"{}\"", ownership::txt_value(&token));
     println!("  (or at {alt}.)\n");
 
-    match DnsResolver::system() {
+    match SystemDns::new() {
         Ok(resolver) => {
             let v = ownership::verify_host(&resolver, entry.hostname(), &token).await;
             match v {
@@ -134,6 +144,7 @@ async fn scan(
     host: Option<String>,
     active: bool,
     report: Vec<ReportFormat>,
+    threat_data: Option<PathBuf>,
     out: PathBuf,
     audit_log: Option<PathBuf>,
     system_proxy: bool,
@@ -153,7 +164,7 @@ async fn scan(
     let mut runnable: Vec<HostEntry> = Vec::new();
     if scope.require_ownership_proof {
         let store = TokenStore::load(&token_path())?;
-        let resolver = DnsResolver::system().context("cannot start DNS resolver for ownership checks")?;
+        let resolver = SystemDns::new().context("cannot start DNS resolver for ownership checks")?;
         for t in targets {
             let Some(token) = store.get(t.hostname()).map(str::to_string) else {
                 skipped.push(Skipped {
@@ -190,6 +201,9 @@ async fn scan(
     }
 
     let audit_path = audit_log.unwrap_or_else(paths::audit_log_path);
+    let threat_path = threat_data.unwrap_or_else(|| paths::config_dir().join("threat-data.json"));
+    let threat = Arc::new(ThreatData::load(&threat_path)?.with_seed());
+    let scope_for_scoring = scope.clone();
     let client = ScopedClient::new(
         scope,
         ClientOptions {
@@ -200,7 +214,9 @@ async fn scan(
             ..Default::default()
         },
     )?;
-    let scanner = Scanner::new(client, active);
+    let scanner = Scanner::new(client, active)
+        .with_dns(Arc::new(SystemDns::new().context("cannot start DNS resolver")?))
+        .with_threat(threat.clone());
 
     let started = now();
     let mut results = Vec::new();
@@ -213,7 +229,8 @@ async fn scan(
     }
 
     let mode = if active { "active" } else { "passive" };
-    let rep = ScanReport::new(mode, started, results, skipped);
+    let scoring_note = scoring::score_hosts(&scope_for_scoring, &threat, &mut results);
+    let rep = ScanReport::new(mode, started, results, skipped).with_scoring_note(scoring_note);
 
     print_summary(&rep);
 
@@ -224,6 +241,16 @@ async fn scan(
             ReportFormat::Json => {
                 let path = out.join(format!("vulnpilot-scan-{stamp}.json"));
                 rep.write_json(&path)?;
+                println!("report: {}", path.display());
+            }
+            ReportFormat::Md => {
+                let path = out.join(format!("vulnpilot-scan-{stamp}.md"));
+                std::fs::write(&path, render::to_markdown(&rep))?;
+                println!("report: {}", path.display());
+            }
+            ReportFormat::Html => {
+                let path = out.join(format!("vulnpilot-scan-{stamp}.html"));
+                std::fs::write(&path, render::to_html(&rep)?)?;
                 println!("report: {}", path.display());
             }
         }
@@ -254,13 +281,13 @@ fn print_summary(rep: &ScanReport) {
             println!("  UNREACHABLE: {}", h.errors.join("; "));
             continue;
         }
-        let mut fs: Vec<_> = h.findings.iter().collect();
-        fs.sort_by_key(|f| std::cmp::Reverse(f.severity));
+        let fs = scoring::rank(h.findings.iter());
         if fs.is_empty() && h.errors.is_empty() {
             println!("  no findings");
         }
         for f in fs {
-            println!("  [{:<8}] {}  {}", f.severity.label(), f.title, f.endpoint);
+            let kev = if f.kev { "  <- FIX ASAP: exploited in the wild" } else { "" };
+            println!("  {:>5.1}  [{:<8}] {}  {}{kev}", f.score, f.severity.label(), f.title, f.endpoint);
         }
         for s in &h.skipped_checks {
             println!("  skipped: {s}");
@@ -268,6 +295,9 @@ fn print_summary(rep: &ScanReport) {
         for e in &h.errors {
             println!("  incomplete: {e}");
         }
+    }
+    if let Some(n) = &rep.scoring_note {
+        println!("\nnote: {n}");
     }
     println!();
     println!(

@@ -29,6 +29,9 @@ pub struct ScanReport {
     /// Hosts that were in scope but not scanned (e.g. ownership not verified).
     pub skipped: Vec<Skipped>,
     pub summary: BTreeMap<String, usize>,
+    /// Set when scoring had to fall back (e.g. no KEV/EPSS data loaded).
+    #[serde(default)]
+    pub scoring_note: Option<String>,
 }
 
 impl ScanReport {
@@ -54,7 +57,18 @@ impl ScanReport {
             hosts,
             skipped,
             summary,
+            scoring_note: None,
         }
+    }
+
+    pub fn with_scoring_note(mut self, note: Option<String>) -> Self {
+        self.scoring_note = note;
+        self
+    }
+
+    /// All findings in "fix first" order (KEV first, then score).
+    pub fn ranked(&self) -> Vec<&Finding> {
+        crate::scoring::rank(self.findings())
     }
 
     pub fn findings(&self) -> impl Iterator<Item = &Finding> {

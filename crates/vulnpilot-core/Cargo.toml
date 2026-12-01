@@ -21,6 +21,7 @@ time = { version = "0.3", features = ["serde-well-known", "formatting", "macros"
 regex = "1"
 rand = "0.9"
 tracing = "0.1"
+askama = "0.16.1"
 
 [dev-dependencies]
 testtarget = { path = "../../testtarget" }
