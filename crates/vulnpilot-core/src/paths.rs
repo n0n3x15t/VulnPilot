@@ -1,0 +1,27 @@
+//! Where VulnPilot keeps its local config and logs. `VULNPILOT_HOME` overrides everything.
+
+use std::path::PathBuf;
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Config dir (ownership tokens, later the DB).
+pub fn config_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("VULNPILOT_HOME") {
+        return PathBuf::from(p);
+    }
+    home().join(".config").join("vulnpilot")
+}
+
+/// Default audit log location (`~/Library/Logs/vulnpilot` on macOS).
+pub fn audit_log_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("VULNPILOT_HOME") {
+        return PathBuf::from(p).join("logs").join("audit.log");
+    }
+    if cfg!(target_os = "macos") {
+        home().join("Library").join("Logs").join("vulnpilot").join("audit.log")
+    } else {
+        home().join(".local").join("state").join("vulnpilot").join("audit.log")
+    }
+}

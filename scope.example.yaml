@@ -1,0 +1,17 @@
+# VulnPilot scope file. Only hosts listed here can ever receive a request.
+rate_limit_per_sec: 5        # global token bucket, evenly spaced
+max_concurrency: 4           # per-host concurrent requests
+require_ownership_proof: true  # fail closed: host is skipped until its DNS TXT token verifies
+
+hosts:
+  - host: example.com
+    exposure: internet        # internet | internal
+    data_sensitivity: high    # high | medium | low
+    active_ok: false          # may active-tier checks run here?
+  - host: app.example.com
+    exposure: internet
+    data_sensitivity: medium
+    active_ok: true
+  # Non-default port or plain http (e.g. a local test target):
+  # - host: 127.0.0.1:8088
+  #   scheme: http
