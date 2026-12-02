@@ -145,12 +145,39 @@ const t = async (name, fn) => { try { await fn(); console.log('ok  ', name); } c
     assert((await p.locator('.log').innerText()).includes('new.example.org') || (await p.locator('main').innerText()).includes('new.example.org'));
     await p.click('button:has-text("stop")'); await p.waitForTimeout(400);
   });
-  await t('themes: 4 swatches, switching changes colours, persists across reload', async () => {
-    assert.equal(await p.locator('.swatch').count(), 4);
-    const bg = async () => p.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await t('themes: t opens a popup (no swatches in the header), arrows preview, Esc reverts, Enter keeps and persists', async () => {
+    assert.equal(await p.locator('.swatch').count(), 0, 'swatches removed from the header');
+    const th = () => p.evaluate(() => document.documentElement.dataset.theme);
+    const bg = () => p.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    await p.keyboard.press('1'); await p.waitForTimeout(200);
+    const start = await th(); const startBg = await bg();
+    await p.keyboard.press('t'); await p.waitForTimeout(200);
+    assert(await p.locator('[role=dialog]:has-text("choose a theme")').isVisible());
+    assert.equal(await p.locator('[role=option]').count(), 4);
+    await p.keyboard.press('3'); // digits pick inside the popup, they do not switch screens
+    await p.waitForTimeout(200);
+    assert.equal(await p.locator('[role=dialog]').count(), 0, 'picking closes the popup');
+    assert((await tabOn()).includes('overview'));
+    assert.equal(await th(), 'midnight');
+    // arrow preview then Esc restores
+    await p.keyboard.press('t'); await p.waitForTimeout(150);
+    await p.keyboard.press('ArrowDown'); await p.waitForTimeout(100);
+    assert.equal(await th(), 'paper', 'previewed');
+    const paperBg = await bg(); assert.notEqual(paperBg, startBg);
+    await p.keyboard.press('Escape'); await p.waitForTimeout(150);
+    assert.equal(await th(), 'midnight', 'Esc restores');
+    // click an option keeps and persists across reload
+    await p.keyboard.press('t'); await p.waitForTimeout(150);
+    await p.click('[role=option]:has-text("amber")'); await p.waitForTimeout(150);
+    assert.equal(await th(), 'amber');
+    await p.reload(); await p.waitForTimeout(300);
+    assert.equal(await th(), 'amber', 'persisted');
+    // four distinct looks
     const seen = new Set();
-    for (let i = 0; i < 4; i++) { await p.locator('.swatch').nth(i).click(); seen.add(await bg()); }
-    assert.equal(seen.size, 4, 'four distinct backgrounds');
+    for (const k of ['1','2','3','4']) { await p.keyboard.press('t'); await p.waitForTimeout(100); await p.keyboard.press(k); await p.waitForTimeout(100); seen.add(await bg()); }
+    assert.equal(seen.size, 4);
+    await p.keyboard.press('t'); await p.keyboard.press('1');
+    assert.equal(await th(), start);
   });
   await t('narrow window (900px) has no horizontal overflow on busiest screens', async () => {
     await p.setViewportSize({ width: 900, height: 800 });

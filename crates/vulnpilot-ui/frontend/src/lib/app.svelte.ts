@@ -31,6 +31,7 @@ class AppState {
   selectedFinding = $state<string | null>(null);
   toast = $state<string | null>(null);
   addOpen = $state(false);
+  themeOpen = $state(false);
   reconHost = $state<string | null>(null);
   version = $state(0); // bumped whenever stored data may have changed, so screens reload
 

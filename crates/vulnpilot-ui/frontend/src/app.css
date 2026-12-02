@@ -75,16 +75,15 @@ table.t td:nth-child(2),table.t td:nth-child(3){white-space:nowrap}
 .tab.on .g{color:var(--ink);text-shadow:none}
 .row>.pane{flex:1 1 320px}
 .hostrow>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.themes{display:flex;gap:8px;align-items:center}
-.swatch{width:16px;height:16px;border-radius:50%;border:2px solid transparent;background:var(--dot);padding:0;opacity:.55;transition:opacity .2s,transform .2s,border-color .2s}
-.swatch:hover{opacity:1;transform:scale(1.15)}
-.swatch.on{opacity:1;border-color:var(--fg)}
 select{color:var(--fg)}
-.scopeline{font-size:12px;margin-left:auto}
+.scopeline{font-size:12px;margin-left:6px}
 
 @media(max-width:1560px){.scopeline{display:none}}
 .scrim{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding-top:14vh;backdrop-filter:blur(2px)}
 :root[data-theme="paper"] .scrim{background:rgba(29,42,34,.35)}
 .dialog{width:min(520px,92vw);background:var(--panel);border:1px solid var(--g);border-radius:8px;padding:18px 20px;box-shadow:0 12px 60px rgb(var(--acc) / .18)}
 .dialog input[type=text]{width:100%}
-.addbtn{padding:4px 12px;font-size:12px}
+.addbtn{padding:4px 12px;font-size:12px;margin-left:auto}
+.themeopt{display:flex;align-items:center;gap:14px;background:transparent;border:1px solid var(--line);border-radius:6px;padding:10px 14px;color:var(--fg);transition:background .2s,border-color .2s}
+.themeopt.on{border-color:var(--g);background:rgb(var(--acc) / .1)}
+.themeopt .dot{width:18px;height:18px;border-radius:50%;flex:none}
