@@ -65,6 +65,16 @@ export const KEV: KevFeed = {
   ],
 };
 
+// A realistic bulk of catalog entries (long names, many rows) so layout problems show up in the mock too.
+for (let i = 0; i < 60; i++) {
+  KEV.entries.push({
+    cve: `CVE-2026-${61500 + i * 37}`, vendor: ['Rejetto', 'TYPO3', 'Drupal', 'OSGeo', 'Microsoft Windows'][i % 5],
+    product: ['HTTP File Server (HFS)', 'TYPO3 CMS', 'Drupal Core', 'GeoServer', 'Common Log File System Driver'][i % 5],
+    name: `${['Rejetto HTTP File Server (HFS)', 'TYPO3 CMS', 'Drupal Core', 'OSGeo GeoServer', 'Microsoft Windows Common Log File System (CLFS) Driver'][i % 5]} ${['Use of Cryptographically Weak Pseudo-Random Number Generator (PRNG)', 'Information Disclosure', 'Improper Check for Unusual or Exceptional Conditions', 'XML Injection', 'Elevation of Privilege'][i % 5]} Vulnerability`,
+    description: 'x', date_added: '2026-11-30', due_date: '2026-12-21', ransomware: i % 7 === 0, required_action: 'Apply updates.', affects_you: false, matches: [],
+  });
+}
+
 export const PACKAGES: PackagesView = {
   last_audit_at: iso(1),
   projects: [

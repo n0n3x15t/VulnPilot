@@ -75,8 +75,8 @@
           {#each rows as r, i (r.key)}
             <tr class="click" class:sel={app.selectedFinding === r.key} onclick={() => (app.selectedFinding = r.key)}>
               <td class="dim">{String(i + 1).padStart(2, '0')}</td>
-              <td>{score(r.score)}</td>
-              <td><Sev_ sev={r.severity} kev={r.kev} /></td>
+              <td class="nw">{score(r.score)}</td>
+              <td class="nw"><Sev_ sev={r.severity} kev={r.kev} /></td>
               <td>{r.title}<span class="dim" style="display:block;font-size:12px">{r.location}{r.cve ? ` · ${r.cve}` : ''}</span></td>
               <td class="dim num">{r.age_days}d</td>
             </tr>

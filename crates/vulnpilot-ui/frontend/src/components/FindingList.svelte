@@ -13,8 +13,8 @@
     {#each rows as r, i (r.key)}
       <tr class="click ln" style="animation-delay:{i * 70}ms" onclick={() => app.openFinding(r.key)}>
         <td class="dim">{String(i + 1).padStart(2, '0')}</td>
-        <td>{score(r.score)}</td>
-        <td><Sev sev={r.severity} kev={r.kev} /></td>
+        <td class="nw">{score(r.score)}</td>
+        <td class="nw"><Sev sev={r.severity} kev={r.kev} /></td>
         <td>{r.title} <span class="dim">{r.location}</span></td>
       </tr>
     {/each}

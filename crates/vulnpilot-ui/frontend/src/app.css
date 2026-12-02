@@ -51,7 +51,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}
 table.t th{font-size:11px;letter-spacing:.08em;color:var(--dim);text-align:left;font-weight:500;padding:6px 10px;white-space:nowrap}
 table.t th button{background:none;border:0;color:inherit;letter-spacing:inherit;padding:0}
 table.t th button:hover{color:var(--g)}
-table.t td{padding:8px 10px;vertical-align:top;overflow-wrap:anywhere}
+table.t td{padding:8px 10px;vertical-align:top;overflow-wrap:break-word}
 table.t tbody tr{transition:background .2s;cursor:default}
 table.t tbody tr.sel,table.t tbody tr:hover{background:rgb(var(--acc) / .07)}
 table.t tbody tr.click{cursor:pointer}
@@ -70,7 +70,6 @@ pre.snip{margin:6px 0 0;padding:10px;background:var(--pre);border:1px solid var(
 .toast{position:fixed;bottom:18px;right:18px;z-index:5;max-width:420px;padding:10px 14px;border:1px solid var(--g);background:var(--panel);border-radius:6px;overflow-wrap:anywhere}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}.sweep{display:none}}
 table.t td:first-child,table.t td.num,.sev{white-space:nowrap;overflow-wrap:normal}
-table.t td:nth-child(2),table.t td:nth-child(3){white-space:nowrap}
 .tab .alarm{display:inline-block}
 .tab.on .g{color:var(--ink);text-shadow:none}
 .row>.pane{flex:1 1 320px}
@@ -89,3 +88,5 @@ select{color:var(--fg)}
 .themeopt .dot{width:18px;height:18px;border-radius:50%;flex:none}
 header.top.overlay{padding-left:88px;padding-top:18px;padding-bottom:12px}
 header.top{-webkit-user-select:none;user-select:none}
+table.t td.nw,table.t th{white-space:nowrap}
+table.t{table-layout:auto}

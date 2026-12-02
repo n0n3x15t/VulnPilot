@@ -47,7 +47,7 @@
       <tbody>
         {#each p.rows.filter((r) => showOutdated || r.status === 'vulnerable') as r (r.ecosystem + r.name + r.installed + r.status)}
           <tr>
-            <td>{#if r.status === 'outdated'}<span class="dim sev">OLD</span>{:else}<Sev sev={r.severity} kev={r.kev} />{/if}</td>
+            <td class="nw">{#if r.status === 'outdated'}<span class="dim sev">OLD</span>{:else}<Sev sev={r.severity} kev={r.kev} />{/if}</td>
             <td>{r.name} <span class="dim">{r.ecosystem}</span></td>
             <td>{r.installed}{r.exact ? '' : ' (range)'}</td>
             <td class="g">{r.upgrade_to ?? '–'}</td>

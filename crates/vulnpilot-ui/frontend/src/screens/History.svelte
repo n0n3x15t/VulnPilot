@@ -33,9 +33,9 @@
           {#each rows as r (r.id)}
             <tr class="click" class:sel={selected === r.id} onclick={() => (selected = r.id)}>
               <td class="dim">{r.id}</td>
-              <td>{when(r.started_at)}</td>
-              <td>{r.mode}</td>
-              <td><span class="r">{r.counts.critical}</span>/<span class="a">{r.counts.high}</span>/<span class="y">{r.counts.medium}</span>/<span class="b">{r.counts.low}</span></td>
+              <td class="nw">{when(r.started_at)}</td>
+              <td class="nw">{r.mode}</td>
+              <td class="nw"><span class="r">{r.counts.critical}</span>/<span class="a">{r.counts.high}</span>/<span class="y">{r.counts.medium}</span>/<span class="b">{r.counts.low}</span></td>
               <td class="r">+{r.new}</td>
               <td class="g">−{r.resolved}</td>
             </tr>

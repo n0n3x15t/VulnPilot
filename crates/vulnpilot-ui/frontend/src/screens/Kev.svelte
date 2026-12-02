@@ -36,7 +36,7 @@
     {#each mine as e, i (e.cve)}
       <div class="ln" style="animation-delay:{i * 90}ms;padding:8px 0;border-bottom:1px solid var(--line)">
         <div><span class="r alarm" style="font-weight:700">{e.cve}</span> {e.name}{#if e.ransomware} <span class="r">· ransomware use</span>{/if}</div>
-        <div class="hint">{e.vendor} {e.product} · due {e.due_date ?? '?'} · {e.required_action}</div>
+        <div class="hint">{e.product.toLowerCase().startsWith(e.vendor.toLowerCase()) ? e.product : `${e.vendor} ${e.product}`} · due {e.due_date ?? '?'} · {e.required_action}</div>
         {#each e.matches as m}
           <div style="font-size:13px">&nbsp;&nbsp;→ <span class="g">{m.subject}</span> <span class="dim">{m.location}</span>{#if m.fixed_version} · fix: <span class="g">{m.fixed_version}</span>{/if} <span class="dim">· EPSS {pct(m.epss)}</span></div>
         {/each}
@@ -53,7 +53,7 @@
       <thead><tr><th>CVE</th><th>PRODUCT</th><th>ADDED</th><th>DUE</th></tr></thead>
       <tbody>
         {#each rest as e (e.cve)}
-          <tr><td>{e.cve}{#if e.ransomware} <span class="r">☠</span>{/if}</td><td>{e.vendor} {e.product}<span class="dim" style="display:block;font-size:12px">{e.name}</span></td><td class="dim">{e.date_added ?? '–'}</td><td class="dim">{e.due_date ?? '–'}</td></tr>
+          <tr><td>{e.cve}{#if e.ransomware} <span class="r">☠</span>{/if}</td><td>{e.product.toLowerCase().startsWith(e.vendor.toLowerCase()) ? e.product : `${e.vendor} ${e.product}`}<span class="dim" style="display:block;font-size:12px">{e.name}</span></td><td class="dim nw">{e.date_added ?? '–'}</td><td class="dim nw">{e.due_date ?? '–'}</td></tr>
         {/each}
       </tbody>
     </table>
