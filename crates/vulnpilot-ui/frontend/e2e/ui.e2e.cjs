@@ -179,6 +179,33 @@ const t = async (name, fn) => { try { await fn(); console.log('ok  ', name); } c
     await p.keyboard.press('t'); await p.keyboard.press('1');
     assert.equal(await th(), start);
   });
+  await t('tor: o opens the panel, turning on connects, badge shows, external validation, turn off', async () => {
+    await p.keyboard.press('1'); await p.waitForTimeout(200);
+    assert.equal(await p.locator('.torbadge').count(), 0, 'no badge while off');
+    await p.keyboard.press('o'); await p.waitForTimeout(250);
+    assert(await p.locator('[role=dialog]:has-text("tor mode")').isVisible());
+    await p.click('[role=dialog] button:has-text("turn on")'); await p.waitForTimeout(500);
+    assert(/starting|connecting/.test(await p.locator('[role=dialog]').innerText()), 'shows connecting');
+    await p.waitForFunction(() => document.querySelector('[role=dialog]')?.textContent?.includes('All traffic goes through Tor'), null, { timeout: 15000 });
+    await p.keyboard.press('Escape'); await p.waitForTimeout(200);
+    assert((await p.locator('.torbadge').innerText()).includes('tor on'));
+    // shortcuts are inert under the panel; turning off removes the badge
+    await p.keyboard.press('o'); await p.waitForTimeout(200); await p.keyboard.press('4');
+    assert((await tabOn()).includes('overview'));
+    await p.click('[role=dialog] button:has-text("turn off")'); await p.waitForTimeout(300);
+    await p.keyboard.press('Escape'); await p.waitForTimeout(200);
+    assert.equal(await p.locator('.torbadge').count(), 0);
+    // external mode: a non-loopback address is refused
+    await p.keyboard.press('o'); await p.waitForTimeout(200);
+    await p.click('[role=dialog] label:has-text("my own Tor")');
+    await p.fill('[aria-label="Tor SOCKS address"]', '10.0.0.5:9050');
+    await p.click('[role=dialog] button:has-text("turn on")'); await p.waitForTimeout(400);
+    assert((await p.locator('[role=dialog]').innerText()).includes('must be on this machine'));
+    assert((await p.locator('.torbadge').innerText()).includes('blocked'));
+    await p.fill('[aria-label="Tor SOCKS address"]', '127.0.0.1:9050').catch(() => {});
+    await p.click('[role=dialog] button:has-text("turn off")'); await p.waitForTimeout(300);
+    await p.keyboard.press('Escape');
+  });
   await t('narrow window (900px) has no horizontal overflow on busiest screens', async () => {
     await p.setViewportSize({ width: 900, height: 800 });
     for (const k of ['1','4','8','7']) { await p.keyboard.press(k); await p.waitForTimeout(300);

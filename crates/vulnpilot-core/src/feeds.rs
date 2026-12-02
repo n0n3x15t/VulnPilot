@@ -143,7 +143,7 @@ impl FeedClient {
         let audit = AuditLog::open(config.audit_log.as_deref())?;
         Ok(FeedClient {
             inner: Arc::new(Inner {
-                http: b.build()?,
+                http: crate::tor::apply(b)?.build()?,
                 allowed,
                 osv_host,
                 next_slot: Mutex::new(HashMap::new()),

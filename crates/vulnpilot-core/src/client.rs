@@ -133,7 +133,8 @@ impl ScopedClient {
         if !opts.system_proxy {
             b = b.no_proxy();
         }
-        let http = b.build()?;
+        // Tor mode: the only route is the Tor proxy, and building a client while Tor is not ready is an error
+        let http = crate::tor::apply(b)?.build()?;
 
         // Token bucket with burst 1 = evenly spaced requests; the polite default.
         let rate = NonZeroU32::new(scope.rate_limit_per_sec.max(1)).unwrap();

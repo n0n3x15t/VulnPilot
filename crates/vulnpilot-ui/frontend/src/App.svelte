@@ -13,6 +13,7 @@
   import Logo from './components/Logo.svelte';
   import AddSite from './components/AddSite.svelte';
   import ThemePicker from './components/ThemePicker.svelte';
+  import TorPanel from './components/TorPanel.svelte';
 
   // macOS draws the window buttons over the header (titleBarStyle Overlay), so leave room for them
   const overlay = inTauri && /Mac/.test(navigator.userAgent);
@@ -22,6 +23,7 @@
   onMount(() => {
     app.setTheme(loadTheme());
     app.wire();
+    app.refreshTor();
     // Test/demo hook for the browser build only: ?tab=findings
     const q = new URLSearchParams(location.search);
     const th = q.get('theme');
@@ -46,12 +48,13 @@
       if (e.key === 'Escape') el.blur();
       return;
     }
-    if (app.addOpen || app.themeOpen) return;
+    if (app.addOpen || app.themeOpen || app.torOpen) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const n = Number(e.key);
     if (n >= 1 && n <= TABS.length) app.go(TABS[n - 1]);
     else if (e.key === 's') app.go('scan');
     else if (e.key === 't') { e.preventDefault(); app.themeOpen = true; }
+    else if (e.key === 'o') { e.preventDefault(); app.torOpen = true; }
     else if (e.key === 'n' || e.key === 'a') { e.preventDefault(); app.addOpen = true; }
     else if (e.key === '/') {
       e.preventDefault();
@@ -74,6 +77,11 @@
         </button>
       {/each}
     </nav>
+    {#if app.tor?.enabled}
+      <button class="torbadge {app.tor.state}" onclick={() => (app.torOpen = true)} title={app.tor.message} aria-label="Tor mode: {app.tor.state}">
+        <span class="dotp"></span>tor {app.tor.state === 'ready' ? 'on' : app.tor.state === 'connecting' ? `${Math.round(app.tor.progress * 100)}%` : 'blocked'}
+      </button>
+    {/if}
     <button class="btn addbtn" onclick={() => (app.addOpen = true)} title="Add a site to test (n)">+ add site</button>
     <span class="dim scopeline">{scopeLine}</span>
   </header>
@@ -91,5 +99,6 @@
 
   {#if app.addOpen}<AddSite />{/if}
   {#if app.themeOpen}<ThemePicker />{/if}
+  {#if app.torOpen}<TorPanel />{/if}
   {#if app.toast}<div class="toast" role="status">{app.toast}</div>{/if}
 </div>

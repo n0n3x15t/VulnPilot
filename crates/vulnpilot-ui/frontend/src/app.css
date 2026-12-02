@@ -90,3 +90,11 @@ header.top.overlay{padding-left:88px;padding-top:18px;padding-bottom:12px}
 header.top{-webkit-user-select:none;user-select:none}
 table.t td.nw,table.t th{white-space:nowrap}
 table.t{table-layout:auto}
+.torbadge{margin-left:auto;display:inline-flex;align-items:center;gap:8px;background:transparent;border:1px solid var(--line);border-radius:999px;padding:3px 12px;font-size:12px;color:var(--fg)}
+.torbadge+.addbtn{margin-left:10px}
+.torbadge .dotp{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.torbadge.ready{border-color:var(--g)}.torbadge.ready .dotp{background:var(--g);box-shadow:0 0 8px var(--g)}
+.torbadge.connecting{border-color:var(--a)}.torbadge.connecting .dotp{background:var(--a);animation:blink 1s steps(1) infinite}
+.torbadge.error{border-color:var(--r);color:var(--r)}.torbadge.error .dotp{background:var(--r)}
+.dialog.wide{width:min(560px,94vw)}
+.seg{display:flex;gap:8px;flex-wrap:wrap}

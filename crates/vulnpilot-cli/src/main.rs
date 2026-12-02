@@ -14,7 +14,6 @@ use time::format_description::well_known::Rfc3339;
 use vulnpilot_core::alert::{self, AlertConfig, AlertMessage};
 use vulnpilot_core::config::AuditSettings;
 use vulnpilot_core::diff::ScanDiff;
-use vulnpilot_core::dns::SystemDns;
 use vulnpilot_core::nuclei::{self, NucleiOptions};
 use vulnpilot_core::pipeline::{self, ScanRequest};
 use vulnpilot_core::feeds::{FeedClient, FeedConfig};
@@ -40,6 +39,15 @@ struct Cli {
     /// Scan history database (default: <config dir>/vulnpilot.db)
     #[arg(long, global = true)]
     db: Option<PathBuf>,
+
+    /// Tor mode: send ALL traffic (scans, recon, feeds, alerts, DNS) through Tor, using the Tor built into VulnPilot.
+    /// Nothing is ever sent directly: if Tor cannot connect, the command stops.
+    #[arg(long, global = true)]
+    tor: bool,
+
+    /// Tor mode through a Tor you already run, e.g. 127.0.0.1:9050 (or 127.0.0.1:9150 for Tor Browser). Loopback only.
+    #[arg(long, global = true, value_name = "ADDR", conflicts_with = "tor")]
+    tor_socks: Option<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -226,7 +234,56 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Switch Tor mode on before anything can send a request. The guard keeps the embedded Tor alive until exit.
+async fn setup_tor(cli: &Cli) -> Result<Option<vulnpilot_core::tor::EmbeddedTor>> {
+    use vulnpilot_core::tor;
+    if let Some(addr) = &cli.tor_socks {
+        tor::set_state(tor::State::Tor(tor::external_route(addr)?));
+        eprintln!("Tor mode: all traffic goes through your Tor at {addr}");
+        return Ok(None);
+    }
+    if !cli.tor {
+        return Ok(None);
+    }
+    // fail closed while connecting
+    tor::set_state(tor::State::Blocked("connecting".into()));
+    eprintln!("Tor mode: starting the built-in Tor (first start can take a minute) ...");
+    let (tx, mut rx) = tokio::sync::watch::channel((0.0f32, String::new()));
+    let node = tor::EmbeddedTor::start(&paths::config_dir().join("tor"), move |f, m| {
+        let _ = tx.send((f, m));
+    })
+    .await?;
+    let mut last = -1.0f32;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(240);
+    loop {
+        match tokio::time::timeout_at(deadline, rx.changed()).await {
+            Err(_) => {
+                tor::set_state(tor::State::Blocked("timed out".into()));
+                bail!("Tor did not connect within 4 minutes (is outbound Tor traffic blocked on this network?). Nothing was sent");
+            }
+            Ok(Err(_)) => bail!("Tor stopped unexpectedly"),
+            Ok(Ok(())) => {}
+        }
+        let (f, m) = rx.borrow().clone();
+        if f < 0.0 {
+            tor::set_state(tor::State::Blocked(m.clone()));
+            bail!("{m}");
+        }
+        if f - last >= 0.1 || f >= 1.0 {
+            eprintln!("  {m}");
+            last = f;
+        }
+        if f >= 1.0 {
+            break;
+        }
+    }
+    tor::set_state(tor::State::Tor(node.route()));
+    eprintln!("Tor mode: connected. Every request now goes through Tor.");
+    Ok(Some(node))
+}
+
 async fn run(cli: Cli) -> Result<ExitCode> {
+    let _tor = setup_tor(&cli).await?;
     let db_path = cli.db.clone().unwrap_or_else(paths::db_path);
     match cli.command {
         Command::Verify { host } => verify(&Scope::load(&cli.scope)?, &host).await,
@@ -275,8 +332,8 @@ async fn verify(scope: &Scope, host: &str) -> Result<ExitCode> {
     println!("  {primary}.  TXT  \"{}\"", ownership::txt_value(&token));
     println!("  (or at {alt}.)\n");
 
-    match SystemDns::new() {
-        Ok(resolver) => match ownership::verify_host(&resolver, entry.hostname(), &token).await {
+    match vulnpilot_core::tor::resolver() {
+        Ok(resolver) => match ownership::verify_host(resolver.as_ref(), entry.hostname(), &token).await {
             ownership::Verification::Verified { record } => {
                 println!("verified: found the token at {record}");
                 Ok(ExitCode::SUCCESS)
@@ -659,7 +716,10 @@ async fn sync_all(db: &Path) -> Result<ExitCode> {
         }
     }
     let nopts = NucleiOptions::default();
-    if nuclei::find_binary(&nopts).is_none() {
+    if vulnpilot_core::tor::is_on() {
+        // the nuclei binary downloads templates by itself, outside our proxy: never do that in Tor mode
+        println!("Nuclei templates not updated: Tor mode is on and the nuclei downloader would connect directly. Run `sync` without --tor to update them.");
+    } else if nuclei::find_binary(&nopts).is_none() {
         println!("Nuclei skipped: not installed. To get broad template coverage, {}", nuclei::INSTALL_HINT);
     } else {
         match nuclei::update_templates(&nopts).await {

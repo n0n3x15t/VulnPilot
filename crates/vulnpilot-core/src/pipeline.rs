@@ -12,7 +12,6 @@ use crate::dep_audit::{self, AuditOptions, ProjectInput};
 use crate::deps;
 use crate::feeds::{FeedClient, FeedConfig};
 use crate::diff::ScanDiff;
-use crate::dns::SystemDns;
 use crate::nuclei::{self, NucleiOptions, NucleiTier};
 use crate::ownership::{self, TokenStore};
 use crate::report::{ScanReport, Skipped};
@@ -71,15 +70,27 @@ pub async fn run_scan(req: ScanRequest, progress: Option<Progress>) -> Result<Sc
     // Ownership gate: fail closed.
     let mut skipped: Vec<Skipped> = Vec::new();
     let mut runnable: Vec<HostEntry> = Vec::new();
+    // one resolver for the whole run: the system resolver, or DNS-over-HTTPS through Tor when Tor mode is on
+    let resolver = crate::tor::resolver().context("cannot start the DNS resolver")?;
+    // Tor exit nodes cannot reach local/private addresses: say so instead of failing every request
+    let targets: Vec<HostEntry> = targets
+        .into_iter()
+        .filter(|t| match crate::tor::is_on().then(|| crate::tor::unreachable_reason(t.hostname())).flatten() {
+            Some(reason) => {
+                skipped.push(Skipped { host: t.host.clone(), reason });
+                false
+            }
+            None => true,
+        })
+        .collect();
     if req.scope.require_ownership_proof {
         let tokens = TokenStore::load(&req.token_path)?;
-        let resolver = SystemDns::new().context("cannot start the DNS resolver for ownership checks")?;
         for t in targets {
             let Some(token) = tokens.get(t.hostname()).map(str::to_string) else {
                 skipped.push(Skipped { host: t.host.clone(), reason: format!("no ownership token yet. Run: vulnpilot-cli verify {}", t.hostname()) });
                 continue;
             };
-            match ownership::verify_host(&resolver, t.hostname(), &token).await {
+            match ownership::verify_host(resolver.as_ref(), t.hostname(), &token).await {
                 v if v.is_verified() => runnable.push(t),
                 other => skipped.push(Skipped { host: t.host.clone(), reason: format!("ownership not proven ({other:?}). Run: vulnpilot-cli verify {}", t.hostname()) }),
             }
@@ -113,7 +124,7 @@ pub async fn run_scan(req: ScanRequest, progress: Option<Progress>) -> Result<Sc
         req.scope.clone(),
         ClientOptions { audit_log: Some(req.audit_log.clone()), stop: req.stop.clone(), active_enabled: req.active, system_proxy: req.system_proxy, ..Default::default() },
     )?;
-    let mut scanner = Scanner::new(client.clone(), req.active).with_dns(Arc::new(SystemDns::new().context("cannot start the DNS resolver")?)).with_threat(threat.clone());
+    let mut scanner = Scanner::new(client.clone(), req.active).with_dns(resolver.clone()).with_threat(threat.clone());
     if let Some(p) = &progress {
         scanner = scanner.with_progress(p.clone());
     }
@@ -306,8 +317,13 @@ pub async fn run_recon(req: ReconRequest) -> Result<crate::recon::ReconReport> {
     let entry = req.scope.find_host(&req.host).cloned().with_context(|| format!("{} is not in the scope file: refusing to touch it", req.host))?;
     let resolver: Arc<dyn crate::dns::Dns> = match req.resolver.clone() {
         Some(r) => r,
-        None => Arc::new(SystemDns::new().context("cannot start the DNS resolver")?),
+        None => crate::tor::resolver().context("cannot start the DNS resolver")?,
     };
+    if crate::tor::is_on() {
+        if let Some(reason) = crate::tor::unreachable_reason(entry.hostname()) {
+            anyhow::bail!("{reason}");
+        }
+    }
     if req.scope.require_ownership_proof {
         let tokens = TokenStore::load(&req.token_path)?;
         let Some(token) = tokens.get(entry.hostname()).map(str::to_string) else {

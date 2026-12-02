@@ -341,6 +341,34 @@ never tried. Output from the target has terminal control characters stripped.
 Left out on purpose, because each would reach names or ports the scope file does not list: subdomain brute-forcing,
 certificate-transparency lookups, port scanning, raw TLS probing.
 
+## Tor mode
+
+```bash
+vulnpilot-cli --tor scan --all                      # built-in Tor (no install needed)
+vulnpilot-cli --tor-socks 127.0.0.1:9050 recon app.example.com   # a Tor you already run (9150 = Tor Browser)
+```
+
+In the app press `o` (or click the `tor` badge). When Tor mode is on, **all** traffic goes through Tor and nothing is
+ever sent directly: scan and recon requests, feed downloads (OSV, CISA KEV, EPSS, registries), alert webhooks and
+Nuclei (which only talks to VulnPilot's scope proxy). DNS lookups (ownership proof, recon, email checks) are
+sent as DNS-over-HTTPS *through Tor* instead of to your system resolver.
+
+How it fails closed: there is one process-wide switch and every HTTP client is built through it. It adds a
+`socks5h://` proxy (the `h` means Tor resolves the target name, so nothing is looked up locally) and ignores
+`HTTP(S)_PROXY`. If Tor mode is on but Tor is not connected, building a client is an **error**: there is no direct
+fallback. Tests prove this against a stand-in Tor: names (not IPs) reach the proxy, a dead proxy means the request fails
+even when the target is directly reachable, and a blocked state refuses scan, feed, alert and DNS clients.
+
+- **Built-in Tor** runs the Tor protocol in-process (arti, pure Rust) behind a loopback SOCKS5 server with a random
+  password. First connect takes up to a minute; state is kept in `<config>/tor/`.
+- **Your own Tor**: loopback addresses only.
+- **Not reachable over Tor**: `localhost`, private ranges and `.local`/`.internal` names are skipped with a reason.
+- `sync` does not update Nuclei templates in Tor mode (the nuclei downloader would connect directly).
+- Tor hides your IP from the target; it is not magic: scope, ownership proof, rate limits and the audit log still apply,
+  and many sites block or rate-limit Tor exit nodes. The audit log records requests as before.
+- Tor's own connections to the Tor network (guards/relays) are, of course, direct: that is how Tor works. If Tor is
+  blocked on your network, use bridges via your own Tor (`--tor-socks`).
+
 ## Desktop app (Phase 5)
 
 A Tauri v2 app (Rust shell + Svelte/Vite/TypeScript front end) in the "cinematic terminal" design. Screens:

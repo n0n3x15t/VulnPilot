@@ -383,11 +383,10 @@ pub fn validate_webhook(raw: &str) -> Result<Url> {
 impl SlackSink {
     pub fn new(webhook: &str) -> Result<SlackSink> {
         let url = validate_webhook(webhook)?;
-        let http = reqwest::Client::builder()
-            .user_agent(crate::client::USER_AGENT)
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let http = crate::tor::apply(
+            reqwest::Client::builder().user_agent(crate::client::USER_AGENT).timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()),
+        )?
+        .build()?;
         Ok(SlackSink { url, http })
     }
 }

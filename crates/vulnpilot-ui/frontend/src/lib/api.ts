@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import * as mock from './mock';
 import type {
-  AddTargetResult, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
+  AddTargetResult, TorSettings, TorStatus, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
 } from './types';
 
@@ -32,6 +32,9 @@ export const api = {
   ownershipInfo: (host: string): Promise<OwnershipInfo> => (inTauri ? invoke('get_ownership_info', { host }) : later({ ...mock.OWNERSHIP, hostname: host })),
   checkOwnership: (host: string): Promise<string> => (inTauri ? invoke('check_ownership_cmd', { host }) : later(`(mock) no record found yet for ${host}`, 500)),
   addTarget: (url: string, activeOk: boolean): Promise<AddTargetResult> => (inTauri ? invoke('add_target', { url, activeOk }) : new Promise((res, rej) => setTimeout(() => { try { res(mock.mockAddTarget(url, activeOk)); } catch (e) { rej(e instanceof Error ? e.message : String(e)); } }, 150))),
+  torStatus: (): Promise<TorStatus> => (inTauri ? invoke('tor_status') : later(mock.mockTorStatus(), 20)),
+  torSet: (enabled: boolean, mode: 'embedded' | 'external', socks: string | null): Promise<TorStatus> => (inTauri ? invoke('tor_set', { enabled, mode, socks }) : later(mock.mockTorSet(enabled, mode, socks), 60)),
+  torSettings: (): Promise<TorSettings> => (inTauri ? invoke('get_tor_settings') : later({ enabled: false, mode: 'embedded' as const, socks: null }, 10)),
   runRecon: (host: string, tools: ReconTool[]): Promise<ReconReport> => (inTauri ? invoke('run_recon', { host, tools }) : later(mock.mockRecon(host, tools), 700)),
   scanRunning: (): Promise<boolean> => (inTauri ? invoke('scan_running') : later(cancelMock !== null, 10)),
 

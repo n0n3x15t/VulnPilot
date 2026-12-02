@@ -404,6 +404,9 @@ pub async fn run_tier(client: &ScopedClient, hosts: &[HostEntry], tier: NucleiTi
 
 /// `nuclei -update-templates` for `sync`. The only network call Nuclei makes on its own, and only when asked.
 pub async fn update_templates(opts: &NucleiOptions) -> Result<String> {
+    if crate::tor::is_on() {
+        anyhow::bail!("Tor mode is on: the nuclei template downloader would connect directly, so it is not run");
+    }
     let bin = find_binary(opts).ok_or_else(|| anyhow!("nuclei is not installed: {INSTALL_HINT}"))?;
     let mut cmd = Command::new(&bin);
     cmd.arg("-update-templates").arg("-no-color").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);

@@ -2,7 +2,7 @@
 // Never used inside the real app. The data is invented and includes hostile-looking strings on purpose:
 // the UI must show them as inert text.
 import type {
-  AddTargetResult, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
+  AddTargetResult, TorStatus, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
 } from './types';
 
@@ -195,4 +195,29 @@ export function mockAddTarget(input: string, activeOk: boolean): AddTargetResult
   const added = !TARGETS.some((x) => x.host === host);
   if (added) TARGETS.push({ host, scheme: u.protocol === 'http:' ? 'http' : 'https', exposure: 'internet', data_sensitivity: 'medium', active_ok: activeOk, last_scan_id: null, last_scan_at: null, reachable: null, open_critical: 0, open_high: 0, open_total: 0, ownership: 'no token yet' });
   return { host, scheme: u.protocol === 'http:' ? 'http' : 'https', added, scope_path: '(mock) scope.yaml', needs_ownership_proof: true };
+}
+
+// ---- Tor (browser stand-in: a fake connection that takes a few seconds) ----
+let torStatus: TorStatus = { enabled: false, mode: 'embedded', state: 'off', progress: 0, message: 'Tor mode is off: traffic goes directly', socks: null };
+let torTimer: number | undefined;
+export const mockTorStatus = (): TorStatus => ({ ...torStatus });
+export function mockTorSet(enabled: boolean, mode: 'embedded' | 'external', socks: string | null): TorStatus {
+  clearInterval(torTimer);
+  if (!enabled) { torStatus = { enabled: false, mode, state: 'off', progress: 0, message: 'Tor mode is off: traffic goes directly', socks: null }; return mockTorStatus(); }
+  if (mode === 'external') {
+    const ok = /^(127\.0\.0\.1|\[::1\]):\d+$/.test((socks ?? '127.0.0.1:9050').trim());
+    torStatus = ok
+      ? { enabled: true, mode, state: 'ready', progress: 1, message: `using your Tor at ${socks ?? '127.0.0.1:9050'}. All traffic goes through it`, socks: `socks5h://${socks ?? '127.0.0.1:9050'}` }
+      : { enabled: true, mode, state: 'error', progress: 0, message: 'the external Tor SOCKS address must be on this machine (127.0.0.1 or ::1)', socks: null };
+    return mockTorStatus();
+  }
+  torStatus = { enabled: true, mode, state: 'connecting', progress: 0.02, message: 'starting Tor ...', socks: null };
+  torTimer = window.setInterval(() => {
+    const p = Math.min(1, torStatus.progress + 0.12);
+    torStatus = p >= 1
+      ? { enabled: true, mode, state: 'ready', progress: 1, message: 'connected to the Tor network. All traffic goes through Tor', socks: 'socks5h://127.0.0.1:41873' }
+      : { ...torStatus, progress: p, message: `connecting to the Tor network: ${Math.round(p * 100)}%` };
+    if (p >= 1) clearInterval(torTimer);
+  }, 400);
+  return mockTorStatus();
 }

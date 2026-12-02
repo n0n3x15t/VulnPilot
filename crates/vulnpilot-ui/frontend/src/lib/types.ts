@@ -103,3 +103,6 @@ export interface MethodsRecon { allow: string[]; risky: string[]; errors: string
 export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; files: FileRecon[]; methods: MethodsRecon | null; stopped: boolean }
 
 export interface AddTargetResult { host: string; scheme: 'http' | 'https'; added: boolean; scope_path: string; needs_ownership_proof: boolean }
+
+export interface TorStatus { enabled: boolean; mode: 'embedded' | 'external'; state: 'off' | 'connecting' | 'ready' | 'error'; progress: number; message: string; socks: string | null }
+export interface TorSettings { enabled: boolean; mode: 'embedded' | 'external'; socks: string | null }

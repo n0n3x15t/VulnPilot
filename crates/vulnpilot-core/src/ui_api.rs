@@ -46,6 +46,44 @@ fn rfc(t: OffsetDateTime) -> String {
 struct UiSettingsFile {
     #[serde(default)]
     scope_path: Option<String>,
+    #[serde(default)]
+    tor: Option<TorSettings>,
+}
+
+/// Tor mode as the user last left it (restored when the app starts).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorSettings {
+    pub enabled: bool,
+    /// `embedded` or `external`.
+    pub mode: String,
+    /// For `external`: the loopback SOCKS address, e.g. `127.0.0.1:9050`.
+    pub socks: Option<String>,
+}
+
+impl Default for TorSettings {
+    fn default() -> Self {
+        TorSettings { enabled: false, mode: "embedded".into(), socks: None }
+    }
+}
+
+fn read_settings() -> UiSettingsFile {
+    std::fs::read_to_string(settings_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn write_settings(f: &UiSettingsFile) -> Result<()> {
+    std::fs::create_dir_all(paths::config_dir())?;
+    std::fs::write(settings_path(), serde_json::to_string_pretty(f)?)?;
+    Ok(())
+}
+
+pub fn tor_settings() -> TorSettings {
+    read_settings().tor.unwrap_or_default()
+}
+
+pub fn save_tor_settings(t: &TorSettings) -> Result<()> {
+    let mut f = read_settings();
+    f.tor = Some(t.clone());
+    write_settings(&f)
 }
 
 fn settings_path() -> PathBuf {
@@ -69,10 +107,9 @@ pub fn save_scope_path(path: &str) -> Result<()> {
     let p = PathBuf::from(path.trim());
     // only remember a file that exists and parses: a typo must not brick the Targets screen
     Scope::load(&p)?;
-    let file = UiSettingsFile { scope_path: Some(p.to_string_lossy().into_owned()) };
-    std::fs::create_dir_all(paths::config_dir())?;
-    std::fs::write(settings_path(), serde_json::to_string_pretty(&file)?)?;
-    Ok(())
+    let mut file = read_settings();
+    file.scope_path = Some(p.to_string_lossy().into_owned());
+    write_settings(&file)
 }
 
 #[derive(Debug, Serialize)]
@@ -401,8 +438,8 @@ pub async fn check_ownership(scope: &Scope, host: &str) -> Result<String> {
     let entry = scope.find_host(host).ok_or_else(|| anyhow!("{host} is not in the scope file"))?;
     let tokens = TokenStore::load(&paths::config_dir().join("tokens.json"))?;
     let Some(token) = tokens.get(entry.hostname()) else { return Ok("no token yet: show the record, publish it, then check again".into()) };
-    let dns = crate::dns::SystemDns::new()?;
-    Ok(match ownership::verify_host(&dns, entry.hostname(), token).await {
+    let dns = crate::tor::resolver()?;
+    Ok(match ownership::verify_host(dns.as_ref(), entry.hostname(), token).await {
         Verification::Verified { record } => format!("verified (found at {record})"),
         Verification::WrongToken => "a record exists but does not contain your token".into(),
         Verification::NoRecord => "no record found yet (DNS can take a while to propagate)".into(),
@@ -973,8 +1010,7 @@ pub struct AddTargetResult {
 
 fn last_top_level_key(text: &str) -> Option<String> {
     text.lines()
-        .filter(|l| !l.starts_with([' ', '\t', '#', '-']) && l.contains(':'))
-        .next_back()
+        .rfind(|l| !l.starts_with([' ', '\t', '#', '-']) && l.contains(':'))
         .map(|l| l.split(':').next().unwrap_or("").trim().to_string())
 }
 

@@ -2,7 +2,7 @@
 // (kept here so switching tabs never loses a running scan's progress).
 import { api, inTauri } from './api';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import type { ScanDone, ScanEvent, ScanOptions } from './types';
+import type { ScanDone, ScanEvent, ScanOptions, TorStatus } from './types';
 
 export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev', 'history', 'recon'] as const;
 export type Tab = (typeof TABS)[number];
@@ -43,6 +43,16 @@ class AppState {
   toast = $state<string | null>(null);
   addOpen = $state(false);
   themeOpen = $state(false);
+  torOpen = $state(false);
+  tor = $state<TorStatus | null>(null);
+  private torTimer: number | undefined;
+
+  /** Refresh Tor status; keeps polling while Tor is connecting. */
+  async refreshTor() {
+    try { this.tor = await api.torStatus(); } catch { /* status is informational */ }
+    clearTimeout(this.torTimer);
+    if (this.tor?.state === 'connecting') this.torTimer = window.setTimeout(() => this.refreshTor(), 700);
+  }
   reconHost = $state<string | null>(null);
   version = $state(0); // bumped whenever stored data may have changed, so screens reload
 

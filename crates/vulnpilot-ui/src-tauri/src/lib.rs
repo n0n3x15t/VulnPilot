@@ -233,6 +233,30 @@ async fn run_recon(host: String, tools: Vec<String>) -> Res<vulnpilot_core::reco
     .map_err(e)
 }
 
+// ---- Tor mode -----------------------------------------------------------------------------------------------
+
+#[tauri::command]
+fn tor_status(tor: State<'_, vulnpilot_core::tor::TorManager>) -> vulnpilot_core::tor::TorStatus {
+    tor.status()
+}
+
+/// Turn Tor mode on or off. While it is on and not yet connected, every command that would send traffic fails.
+#[tauri::command]
+async fn tor_set(tor: State<'_, vulnpilot_core::tor::TorManager>, running: State<'_, Running>, enabled: bool, mode: String, socks: Option<String>) -> Res<vulnpilot_core::tor::TorStatus> {
+    if running.current.lock().map(|c| c.is_some()).unwrap_or(false) {
+        return Err("a scan is running: stop it before changing Tor mode".into());
+    }
+    let settings = TorSettings { enabled, mode: mode.clone(), socks: socks.clone() };
+    let st = tor.set(enabled, &mode, socks, &paths::config_dir().join("tor")).await.map_err(e)?;
+    ui_api::save_tor_settings(&settings).map_err(e)?;
+    Ok(st)
+}
+
+#[tauri::command]
+fn get_tor_settings() -> TorSettings {
+    ui_api::tor_settings()
+}
+
 #[tauri::command]
 fn get_ownership_info(host: String) -> Res<OwnershipInfo> {
     ui_api::ownership_info(&scope()?, &host).map_err(e)
@@ -247,6 +271,18 @@ async fn check_ownership_cmd(host: String) -> Res<String> {
 pub fn run() {
     tauri::Builder::default()
         .manage(Running::default())
+        .manage(vulnpilot_core::tor::TorManager::new())
+        .setup(|app| {
+            // restore Tor mode as the user left it; traffic is blocked until it is connected
+            let s = ui_api::tor_settings();
+            if s.enabled {
+                let mgr = app.state::<vulnpilot_core::tor::TorManager>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = mgr.set(true, &s.mode, s.socks, &paths::config_dir().join("tor")).await;
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             scope_state,
             set_scope_path,
@@ -267,6 +303,9 @@ pub fn run() {
             run_audit,
             run_recon,
             get_ownership_info,
+            tor_status,
+            tor_set,
+            get_tor_settings,
             check_ownership_cmd,
         ])
         .run(tauri::generate_context!())
