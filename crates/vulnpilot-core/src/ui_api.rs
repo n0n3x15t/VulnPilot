@@ -22,6 +22,10 @@ use crate::scoring;
 use crate::store::Store;
 use crate::store_feeds::{DepRow, KevMatch, MatchKind};
 
+/// Tests that touch the config directory must not touch the real one: they hold this lock and point VULNPILOT_HOME at a scratch dir.
+#[cfg(test)]
+pub(crate) static CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn sev_name(s: Severity) -> &'static str {
     match s {
         Severity::Critical => "critical",
@@ -894,8 +898,10 @@ mod tests {
 
     #[test]
     fn scope_loading_reports_a_missing_or_broken_file_instead_of_panicking() {
+        let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vp-uiscope-{}-{}", std::process::id(), rand::random::<u32>()));
         std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("VULNPILOT_HOME", dir.join("home")); // never the real config dir
         let good = dir.join("scope.yaml");
         std::fs::write(&good, "hosts:\n  - host: a.test\n").unwrap();
         assert!(save_scope_path(good.to_str().unwrap()).is_ok() || true);
@@ -1053,6 +1059,7 @@ mod add_target_tests {
 
     #[test]
     fn a_new_site_is_appended_keeping_comments_and_existing_hosts() {
+        let _g = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vp-add-{}-{}", std::process::id(), rand::random::<u32>()));
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var("VULNPILOT_HOME", &dir);

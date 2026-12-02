@@ -50,7 +50,8 @@
     </div>
   </Pane>
 {:else if scope}
-  <div class="hint">scope: <span class="g">{scope.path}</span> · {scope.host_count} host(s) · {scope.rate_limit_per_sec} req/s · {scope.max_concurrency} per host · ownership proof {scope.require_ownership_proof ? 'required' : 'off'}</div>
+  <div class="hint" style="margin-bottom:-8px">The <b>scope</b> is your allowlist: the only sites VulnPilot will ever send a request to. Anything not listed here is refused, even if a page redirects to it.</div>
+  <div class="hint">scope file: <span class="g">{scope.path}</span> · {scope.host_count} host(s) · {scope.rate_limit_per_sec} req/s · {scope.max_concurrency} per host · ownership proof {scope.require_ownership_proof ? 'required' : 'off'}</div>
   <Pane title="IN-SCOPE HOSTS · {rows.length}">
     <table class="t">
       <thead><tr><th>HOST</th><th>EXPOSURE</th><th>DATA</th><th>ACTIVE</th><th>OPEN</th><th>LAST SCAN</th><th>OWNERSHIP</th></tr></thead>
