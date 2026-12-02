@@ -1,6 +1,7 @@
 // Shared UI state: the current tab, a cross-screen "open this finding", and the scan in progress
 // (kept here so switching tabs never loses a running scan's progress).
-import { api } from './api';
+import { api, inTauri } from './api';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { ScanDone, ScanEvent, ScanOptions } from './types';
 
 export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev', 'history', 'recon'] as const;
@@ -13,6 +14,12 @@ export const THEMES = [
   { id: 'paper', label: 'paper', note: 'ink on cream (light)', dot: '#0B7A4B' },
 ] as const;
 export type ThemeId = (typeof THEMES)[number]['id'];
+
+/** The window frame (traffic lights, title text) follows the OS light/dark setting unless told otherwise. */
+export function applyWindowAppearance(t: ThemeId) {
+  if (!inTauri) return;
+  getCurrentWindow().setTheme(t === 'paper' ? 'light' : 'dark').catch(() => { /* cosmetic only */ });
+}
 
 export function loadTheme(): ThemeId {
   try {
@@ -47,6 +54,7 @@ class AppState {
   setTheme(t: ThemeId) {
     this.theme = t;
     document.documentElement.dataset.theme = t;
+    applyWindowAppearance(t);
     try { localStorage.setItem('vulnpilot.theme', t); } catch { /* not persisted; still applied */ }
   }
   nextTheme() { this.setTheme(THEMES[(THEMES.findIndex((x) => x.id === this.theme) + 1) % THEMES.length].id); }

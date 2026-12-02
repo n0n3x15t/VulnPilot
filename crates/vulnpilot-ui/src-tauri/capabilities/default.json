@@ -1,7 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal: the window may call this app's own commands and receive its events. No filesystem, shell, HTTP or opener plugin is enabled.",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "Minimal: the window may call this app's own commands, receive its events, drag itself by the header, maximize on double-click, and switch its light/dark appearance. No filesystem, shell, HTTP or opener plugin is enabled.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-set-theme"
+  ]
 }

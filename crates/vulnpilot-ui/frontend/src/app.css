@@ -87,3 +87,5 @@ select{color:var(--fg)}
 .themeopt{display:flex;align-items:center;gap:14px;background:transparent;border:1px solid var(--line);border-radius:6px;padding:10px 14px;color:var(--fg);transition:background .2s,border-color .2s}
 .themeopt.on{border-color:var(--g);background:rgb(var(--acc) / .1)}
 .themeopt .dot{width:18px;height:18px;border-radius:50%;flex:none}
+header.top.overlay{padding-left:88px;padding-top:18px;padding-bottom:12px}
+header.top{-webkit-user-select:none;user-select:none}

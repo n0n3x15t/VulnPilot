@@ -1,6 +1,6 @@
 <script lang="ts">
   // Theme popup. Arrow keys / hover preview a theme live; Enter or click keeps it; Esc puts the old one back.
-  import { THEMES, app, type ThemeId } from '../lib/app.svelte';
+  import { THEMES, app, applyWindowAppearance, type ThemeId } from '../lib/app.svelte';
 
   const original = app.theme;
   let index = $state(Math.max(0, THEMES.findIndex((t) => t.id === original)));
@@ -11,9 +11,10 @@
   function preview(i: number) {
     index = (i + THEMES.length) % THEMES.length;
     document.documentElement.dataset.theme = THEMES[index].id; // preview only, not saved
+    applyWindowAppearance(THEMES[index].id);
   }
   function choose(id: ThemeId) { app.setTheme(id); app.themeOpen = false; }
-  function cancel() { document.documentElement.dataset.theme = original; app.themeOpen = false; }
+  function cancel() { document.documentElement.dataset.theme = original; applyWindowAppearance(original); app.themeOpen = false; }
 
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') { e.preventDefault(); cancel(); }

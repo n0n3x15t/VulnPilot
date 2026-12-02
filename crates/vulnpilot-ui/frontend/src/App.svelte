@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from './lib/api';
+  import { api, inTauri } from './lib/api';
   import { TABS, THEMES, app, loadTheme, type Tab } from './lib/app.svelte';
   import Overview from './screens/Overview.svelte';
   import Targets from './screens/Targets.svelte';
@@ -14,6 +14,8 @@
   import AddSite from './components/AddSite.svelte';
   import ThemePicker from './components/ThemePicker.svelte';
 
+  // macOS draws the window buttons over the header (titleBarStyle Overlay), so leave room for them
+  const overlay = inTauri && /Mac/.test(navigator.userAgent);
   let scopeLine = $state('');
   let kevAlarm = $state(false);
 
@@ -63,7 +65,7 @@
 
 <div class="shell">
   <div class="sweep" aria-hidden="true"></div>
-  <header class="top">
+  <header class="top" class:overlay={overlay} data-tauri-drag-region>
     <Logo />
     <nav class="tabs" aria-label="Main">
       {#each TABS as t, i (t)}
