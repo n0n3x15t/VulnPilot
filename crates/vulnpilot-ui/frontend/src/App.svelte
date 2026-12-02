@@ -10,6 +10,7 @@
   import Kev from './screens/Kev.svelte';
   import History from './screens/History.svelte';
   import Recon from './screens/Recon.svelte';
+  import Logo from './components/Logo.svelte';
   import AddSite from './components/AddSite.svelte';
 
   let scopeLine = $state('');
@@ -62,7 +63,7 @@
 <div class="shell">
   <div class="sweep" aria-hidden="true"></div>
   <header class="top">
-    <span class="g" style="font-weight:800;font-size:15px;letter-spacing:.04em">▲ vulnpilot</span>
+    <Logo />
     <nav class="tabs" aria-label="Main">
       {#each TABS as t, i (t)}
         <button class="tab" class:on={app.tab === t} aria-current={app.tab === t ? 'page' : undefined} onclick={() => app.go(t)}>

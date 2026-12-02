@@ -54,7 +54,7 @@
 
 <div class="scrim" role="presentation" onmousedown={(e) => { if (e.target === e.currentTarget) close(); }}>
   <div class="dialog ln" role="dialog" aria-modal="true" aria-labelledby="add-title" bind:this={dialog}>
-    <div id="add-title" class="g" style="font-weight:700;font-size:16px">▲ add a site to test</div>
+    <div id="add-title" class="g" style="font-weight:700;font-size:16px">add a site to test</div>
 
     {#if !done}
       <form onsubmit={(e) => { e.preventDefault(); submit(); }} style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
