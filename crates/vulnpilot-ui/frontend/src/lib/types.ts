@@ -101,3 +101,5 @@ export interface HttpRecon {
 export interface FileRecon { path: string; found: boolean; status: number | null; summary: string[] }
 export interface MethodsRecon { allow: string[]; risky: string[]; errors: string[] }
 export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; files: FileRecon[]; methods: MethodsRecon | null; stopped: boolean }
+
+export interface AddTargetResult { host: string; scheme: 'http' | 'https'; added: boolean; scope_path: string; needs_ownership_proof: boolean }

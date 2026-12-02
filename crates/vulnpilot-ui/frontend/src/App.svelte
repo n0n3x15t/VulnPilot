@@ -10,6 +10,7 @@
   import Kev from './screens/Kev.svelte';
   import History from './screens/History.svelte';
   import Recon from './screens/Recon.svelte';
+  import AddSite from './components/AddSite.svelte';
 
   let scopeLine = $state('');
   let kevAlarm = $state(false);
@@ -32,16 +33,22 @@
   });
 
   function onKey(e: KeyboardEvent) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); app.addOpen = true; return; }
     const el = e.target as HTMLElement | null;
-    if (el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')) {
+    // Only text-entry fields swallow shortcuts. A focused checkbox or button must not (clicking one would otherwise kill them all).
+    const typing = !!el && (el.isContentEditable || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' ||
+      (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'range'].includes((el as HTMLInputElement).type)));
+    if (el && typing) {
       if (e.key === 'Escape') el.blur();
       return;
     }
+    if (app.addOpen) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const n = Number(e.key);
     if (n >= 1 && n <= TABS.length) app.go(TABS[n - 1]);
     else if (e.key === 's') app.go('scan');
     else if (e.key === 't') app.nextTheme();
+    else if (e.key === 'n' || e.key === 'a') { e.preventDefault(); app.addOpen = true; }
     else if (e.key === '/') {
       e.preventDefault();
       app.go('findings');
@@ -64,6 +71,7 @@
       {/each}
     </nav>
     <span class="dim scopeline">{scopeLine}</span>
+    <button class="btn addbtn" onclick={() => (app.addOpen = true)} title="Add a site to test (n)">+ add site</button>
     <div class="themes" style="margin-left:auto" role="group" aria-label="Theme">
       {#each THEMES as t (t.id)}
         <button class="swatch" class:on={app.theme === t.id} style="--dot:{t.dot}" title="{t.label}: {t.note} (t cycles)" aria-label="{t.label} theme" aria-pressed={app.theme === t.id} onclick={() => app.setTheme(t.id)}></button>
@@ -82,5 +90,6 @@
     {:else}<Recon />{/if}
   </main>
 
+  {#if app.addOpen}<AddSite />{/if}
   {#if app.toast}<div class="toast" role="status">{app.toast}</div>{/if}
 </div>

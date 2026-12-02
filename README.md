@@ -344,7 +344,9 @@ certificate-transparency lookups, port scanning, raw TLS probing.
 ## Desktop app (Phase 5)
 
 A Tauri v2 app (Rust shell + Svelte/Vite/TypeScript front end) in the "cinematic terminal" design. Screens:
-`1 overview`, `2 targets`, `3 scan`, `4 findings`, `5 packages`, `6 kev`, `7 history`, `8 recon`. Keys: `1`-`8` switch, `s` scans, `/` searches findings, `t` cycles the theme.
+`1 overview`, `2 targets`, `3 scan`, `4 findings`, `5 packages`, `6 kev`, `7 history`, `8 recon`. Keys: `1`-`8` switch, `s` scans, `/` searches findings, `t` cycles the theme, **`n` (or `a`, or Cmd/Ctrl+N) opens "add a site to test"**.
+
+**Add a site:** type a URL (`https://shop.example.com`, or just `shop.example.com`) and tick that you own it or have written permission. The host is appended to your scope file (comments are kept; a `.bak` is made if the file has to be rewritten), starting conservative (`active_ok: false` unless you ask). It does **not** bypass anything: with `require_ownership_proof: true` the host is still skipped until its DNS TXT record verifies. Only http/https addresses are accepted; credentials, wildcards and non-hosts are refused.
 
 **Themes** (the dots at the top right; remembered between runs): `terminal` (green on black), `amber` (CRT), `midnight` (blue on navy), and `paper` (a light theme). All colours come from CSS variables, so adding one is one block in `app.css`.
 

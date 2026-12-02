@@ -71,5 +71,5 @@
     {#if o.top.length}<FindingList rows={o.top} />{:else}<Empty text="nothing open. Nice." />{/if}
   </Pane>
 
-  <div class="ln hint" style="animation-delay:.9s">press <span class="g">s</span> to scan · <span class="g">1–7</span> to switch screens · <span class="g">/</span> to search findings</div>
+  <div class="ln hint" style="animation-delay:.9s">press <span class="g">n</span> to add a site · <span class="g">s</span> to scan · <span class="g">1–7</span> to switch screens · <span class="g">/</span> to search findings</div>
 {/if}

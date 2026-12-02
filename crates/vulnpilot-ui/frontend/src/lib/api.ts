@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import * as mock from './mock';
 import type {
-  DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
+  AddTargetResult, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
 } from './types';
 
@@ -19,7 +19,7 @@ export const api = {
   scopeState: (): Promise<ScopeState> => (inTauri ? invoke('scope_state') : later(mock.SCOPE)),
   setScopePath: (path: string): Promise<ScopeState> => (inTauri ? invoke('set_scope_path', { path }) : later(mock.SCOPE)),
   overview: (): Promise<Overview> => (inTauri ? invoke('get_overview') : later(mock.OVERVIEW)),
-  targets: (): Promise<TargetRow[]> => (inTauri ? invoke('get_targets') : later(mock.TARGETS)),
+  targets: (): Promise<TargetRow[]> => (inTauri ? invoke('get_targets') : later([...mock.TARGETS])),
   findings: (): Promise<FindingRow[]> => (inTauri ? invoke('get_findings') : later(mock.FINDINGS)),
   findingDetail: (key: string): Promise<FindingDetail | null> => (inTauri ? invoke('get_finding_detail', { key }) : later(mock.detail(key))),
   packages: (): Promise<PackagesView> => (inTauri ? invoke('get_packages') : later(mock.PACKAGES)),
@@ -31,6 +31,7 @@ export const api = {
   runAudit: (pathsIn: string[]): Promise<string> => (inTauri ? invoke('run_audit', { pathsIn }) : later(`(mock) audited ${pathsIn.length} project(s)`, 600)),
   ownershipInfo: (host: string): Promise<OwnershipInfo> => (inTauri ? invoke('get_ownership_info', { host }) : later({ ...mock.OWNERSHIP, hostname: host })),
   checkOwnership: (host: string): Promise<string> => (inTauri ? invoke('check_ownership_cmd', { host }) : later(`(mock) no record found yet for ${host}`, 500)),
+  addTarget: (url: string, activeOk: boolean): Promise<AddTargetResult> => (inTauri ? invoke('add_target', { url, activeOk }) : new Promise((res, rej) => setTimeout(() => { try { res(mock.mockAddTarget(url, activeOk)); } catch (e) { rej(e instanceof Error ? e.message : String(e)); } }, 150))),
   runRecon: (host: string, tools: ReconTool[]): Promise<ReconReport> => (inTauri ? invoke('run_recon', { host, tools }) : later(mock.mockRecon(host, tools), 700)),
   scanRunning: (): Promise<boolean> => (inTauri ? invoke('scan_running') : later(cancelMock !== null, 10)),
 

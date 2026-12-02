@@ -16,7 +16,8 @@
     app.version;
     api.targets().then((t) => {
       targets = t;
-      if (!Object.keys(picked).length) picked = Object.fromEntries(t.map((x) => [x.host, true]));
+      // new hosts (e.g. just added) start selected; choices already made are kept
+      picked = Object.fromEntries(t.map((x) => [x.host, picked[x.host] ?? true]));
       error = null;
     }).catch((e) => (error = String(e)));
   });

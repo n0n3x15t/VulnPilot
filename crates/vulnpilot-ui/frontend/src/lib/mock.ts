@@ -2,7 +2,7 @@
 // Never used inside the real app. The data is invented and includes hostile-looking strings on purpose:
 // the UI must show them as inert text.
 import type {
-  DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
+  AddTargetResult, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
 } from './types';
 
@@ -170,4 +170,19 @@ export function mockRecon(host: string, tools: ReconTool[]): ReconReport {
     ] : [],
     methods: t.includes('methods') ? { allow: ['GET', 'HEAD', 'OPTIONS', 'PUT'], risky: ['PUT'], errors: [] } : null,
   };
+}
+
+/** Browser-only stand-in for adding a site: same input rules as the Rust side (the real check lives there). */
+export function mockAddTarget(input: string, activeOk: boolean): AddTargetResult {
+  const t = input.trim();
+  if (!t) throw new Error('enter a website address, for example https://example.com');
+  let u: URL;
+  try { u = new URL(t.includes('://') ? t : `https://${t}`); } catch { throw new Error('that does not look like a valid website address'); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(`only http and https sites can be tested (got ${u.protocol}//)`);
+  if (u.username || u.password) throw new Error('remove the username/password from the address');
+  if (!u.hostname.includes('.') && u.hostname !== 'localhost') throw new Error(`${u.hostname} is not a full host name (expected something like example.com)`);
+  const host = u.host.toLowerCase();
+  const added = !TARGETS.some((x) => x.host === host);
+  if (added) TARGETS.push({ host, scheme: u.protocol === 'http:' ? 'http' : 'https', exposure: 'internet', data_sensitivity: 'medium', active_ok: activeOk, last_scan_id: null, last_scan_at: null, reachable: null, open_critical: 0, open_high: 0, open_total: 0, ownership: 'no token yet' });
+  return { host, scheme: u.protocol === 'http:' ? 'http' : 'https', added, scope_path: '(mock) scope.yaml', needs_ownership_proof: true };
 }

@@ -50,6 +50,12 @@ fn set_scope_path(path: String) -> Res<ScopeState> {
     Ok(load_scope().0)
 }
 
+/// Add a site to the scope file (explicit user action from the "add site" dialog).
+#[tauri::command]
+fn add_target(url: String, active_ok: bool) -> Res<AddTargetResult> {
+    ui_api::add_target(&url, active_ok).map_err(e)
+}
+
 #[tauri::command]
 fn get_overview() -> Res<Overview> {
     ui_api::overview(&store()?).map_err(e)
@@ -244,6 +250,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scope_state,
             set_scope_path,
+            add_target,
             get_overview,
             get_targets,
             get_findings,

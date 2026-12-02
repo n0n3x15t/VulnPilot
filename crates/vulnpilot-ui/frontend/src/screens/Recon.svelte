@@ -22,7 +22,7 @@
 
   $effect(() => {
     app.version;
-    api.targets().then((t) => { targets = t; if (!host && t.length) host = t[0].host; }).catch((e) => (error = String(e)));
+    api.targets().then((t) => { targets = t; if (app.reconHost) { host = app.reconHost; app.reconHost = null; } else if (!host && t.length) host = t[0].host; }).catch((e) => (error = String(e)));
   });
 
   async function run() {

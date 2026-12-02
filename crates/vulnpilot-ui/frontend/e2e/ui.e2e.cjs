@@ -1,7 +1,7 @@
 const { chromium } = require('playwright');
 const assert = require('assert');
 let fails = [];
-const t = async (name, fn) => { try { await fn(); console.log('ok  ', name); } catch (e) { fails.push(name); console.log('FAIL', name, '\n    ', e.message.split('\n')[0]); } };
+const t = async (name, fn) => { try { await fn(); console.log('ok  ', name); } catch (e) { fails.push(name); console.log('FAIL', name, '\n    ', e.message.split('\n')[0], (e.stack.match(/e2e.*\d+:\d+/)||[''])[0]); } };
 (async () => {
   const b = await chromium.launch();
   const ctx = await b.newContext({ viewport: { width: 1280, height: 860 } });
@@ -110,6 +110,40 @@ const t = async (name, fn) => { try { await fn(); console.log('ok  ', name); } c
     assert(!txt.includes('DNS\n') || true); assert(txt.includes('WELL-KNOWN FILES') && txt.includes('HTTP') && !txt.includes('HTTP METHODS'));
     await p.click('label.chip:has-text("http")'); await p.click('label.chip:has-text("files")');
     assert(await p.locator('button:has-text("run recon")').isDisabled());
+  });
+  await t('add site: n opens dialog, validates, needs consent, adds host, scan-now selects it', async () => {
+    await p.keyboard.press('2'); await p.waitForTimeout(600);
+    const before = await rows();
+    await p.keyboard.press('n'); await p.waitForTimeout(200);
+    assert(await p.locator('[role=dialog]').isVisible());
+    assert(await p.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Website address'), 'input focused');
+    const add = p.locator('button:has-text("add site") >> nth=-1');
+    await p.keyboard.type('shop.example.org');
+    assert(await add.isDisabled(), 'disabled without consent');
+    await p.locator('[role=dialog] input[type=checkbox]').first().check();
+    await p.fill('[aria-label="Website address"]', 'ftp://bad.example.org'); await add.click(); await p.waitForTimeout(400);
+    assert((await p.locator('[role=alert]').innerText()).includes('only http and https'));
+    await p.fill('[aria-label="Website address"]', 'https://Shop.Example.org/cart?x=1'); await p.keyboard.press('Enter'); await p.waitForTimeout(500);
+    assert((await p.locator('[role=dialog]').innerText()).includes('added'));
+    assert((await p.locator('[role=dialog]').innerText()).includes('https://shop.example.org'));
+    await p.click('[role=dialog] button:has-text("done")'); await p.waitForTimeout(400);
+    assert.equal(await rows(), before + 1, `targets list reloaded (before ${before})`);
+    // adding it again reports "already in scope"
+    await p.keyboard.press('a'); await p.waitForTimeout(200);
+    await p.locator('[role=dialog] input[type=checkbox]').first().check(); await p.fill('[aria-label="Website address"]', 'shop.example.org'); await p.keyboard.press('Enter'); await p.waitForTimeout(400);
+    assert((await p.locator('[role=dialog]').innerText()).includes('already in scope'));
+    await p.keyboard.press('Escape'); await p.waitForTimeout(200);
+    assert.equal(await p.locator('[role=dialog]').count(), 0, 'Escape closes');
+    // shortcuts are inert while a dialog is open, and Ctrl+N works from anywhere
+    await p.keyboard.press('Control+n'); await p.waitForTimeout(150); await p.keyboard.press('3');
+    assert((await tabOn()).includes('targets'), 'digits do nothing under the dialog'); await p.keyboard.press('Escape');
+    // scan now: the new host is preselected on the scan screen
+    await p.click('header >> text=add site'); await p.locator('[role=dialog] input[type=checkbox]').first().check();
+    await p.fill('[aria-label="Website address"]', 'new.example.org'); await p.keyboard.press('Enter'); await p.waitForTimeout(400);
+    await p.click('[role=dialog] button:has-text("scan now")'); await p.waitForTimeout(600);
+    assert((await tabOn()).includes('scan'));
+    assert((await p.locator('.log').innerText()).includes('new.example.org') || (await p.locator('main').innerText()).includes('new.example.org'));
+    await p.click('button:has-text("stop")'); await p.waitForTimeout(400);
   });
   await t('themes: 4 swatches, switching changes colours, persists across reload', async () => {
     assert.equal(await p.locator('.swatch').count(), 4);

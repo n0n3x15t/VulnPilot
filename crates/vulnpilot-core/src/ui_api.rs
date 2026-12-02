@@ -920,3 +920,167 @@ mod tests {
         assert!(v["top"][0].get("age_days").is_some() && v["top"][0].get("kev").is_some());
     }
 }
+
+// ---- adding a site to test ----------------------------------------------------------------------------------
+
+/// What the user typed (`example.com`, `https://Example.com:8443/path?x#y`) reduced to a scope entry:
+/// `(host[:port], scheme)`. Only http and https are accepted; credentials, wildcards and non-hosts are refused.
+pub fn parse_target_input(input: &str) -> Result<(String, &'static str)> {
+    let t = input.trim();
+    if t.is_empty() {
+        anyhow::bail!("enter a website address, for example https://example.com");
+    }
+    if t.chars().any(|c| c.is_whitespace() || c.is_control()) || t.contains('*') {
+        anyhow::bail!("that does not look like a single website address");
+    }
+    let with_scheme = if t.contains("://") { t.to_string() } else { format!("https://{t}") };
+    let url = url::Url::parse(&with_scheme).map_err(|_| anyhow!("that does not look like a valid website address"))?;
+    let scheme = match url.scheme() {
+        "https" => "https",
+        "http" => "http",
+        other => anyhow::bail!("only http and https sites can be tested (got {other}://)"),
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        anyhow::bail!("remove the username/password from the address");
+    }
+    let host = url.host_str().filter(|h| !h.is_empty()).ok_or_else(|| anyhow!("no host name in that address"))?.to_ascii_lowercase();
+    if !host.contains('.') && !host.contains(':') && host != "localhost" {
+        anyhow::bail!("{host} is not a full host name (expected something like example.com)");
+    }
+    // an explicit port that is the scheme's default is the same host
+    let entry = match url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host,
+    };
+    Ok((entry, scheme))
+}
+
+#[derive(Debug, Serialize)]
+pub struct AddTargetResult {
+    pub host: String,
+    pub scheme: &'static str,
+    /// False when the host was already in scope (nothing was changed).
+    pub added: bool,
+    pub scope_path: String,
+    pub needs_ownership_proof: bool,
+}
+
+fn last_top_level_key(text: &str) -> Option<String> {
+    text.lines()
+        .filter(|l| !l.starts_with([' ', '\t', '#', '-']) && l.contains(':'))
+        .next_back()
+        .map(|l| l.split(':').next().unwrap_or("").trim().to_string())
+}
+
+/// Add a host to the scope file (creating it if there is none). This is the only way the app widens the scope,
+/// and only on an explicit user action. Existing text and comments are kept: the entry is appended when `hosts:`
+/// is the last section, otherwise the file is re-written (a `.bak` copy is kept first). New entries start
+/// conservative: internet-facing, medium data sensitivity, and `active_ok` only if asked.
+pub fn add_target(input: &str, active_ok: bool) -> Result<AddTargetResult> {
+    let (host, scheme) = parse_target_input(input)?;
+    let (state, existing) = load_scope();
+    let entry_yaml = format!("  - host: {host}\n    scheme: {scheme}\n    exposure: internet\n    data_sensitivity: medium\n    active_ok: {active_ok}\n");
+
+    if let Some(scope) = &existing {
+        let hostname = host.split(':').next().unwrap_or(&host);
+        let port: Option<u16> = host.rsplit_once(':').and_then(|(_, p)| p.parse().ok());
+        let default_port = if scheme == "https" { 443 } else { 80 };
+        let already = scope.hosts.iter().any(|h| h.hostname() == hostname && h.port() == port.unwrap_or(default_port));
+        if already {
+            return Ok(AddTargetResult { host, scheme, added: false, scope_path: state.path, needs_ownership_proof: scope.require_ownership_proof });
+        }
+    }
+
+    let path = if existing.is_some() { PathBuf::from(&state.path) } else { paths::config_dir().join("scope.yaml") };
+    let (new_text, needs) = match (&existing, std::fs::read_to_string(&path)) {
+        (Some(scope), Ok(text)) => {
+            let appended = if last_top_level_key(&text).as_deref() == Some("hosts") {
+                let mut t = text.clone();
+                if !t.ends_with('\n') {
+                    t.push('\n');
+                }
+                t.push_str(&entry_yaml);
+                t
+            } else {
+                // hosts is not the last section: re-serialize (comments are lost, so keep a backup)
+                let mut v: serde_yaml::Value = serde_yaml::from_str(&text)?;
+                let new: serde_yaml::Value = serde_yaml::from_str(&entry_yaml)?;
+                let item = new.as_sequence().and_then(|s| s.first()).cloned().ok_or_else(|| anyhow!("internal: bad entry"))?;
+                v.get_mut("hosts").and_then(|h| h.as_sequence_mut()).ok_or_else(|| anyhow!("the scope file has no hosts list"))?.push(item);
+                std::fs::copy(&path, path.with_extension("yaml.bak")).context("could not back up the scope file")?;
+                serde_yaml::to_string(&v)?
+            };
+            (appended, scope.require_ownership_proof)
+        }
+        _ => (
+            format!("# VulnPilot scope: only hosts listed here can ever receive a request.\nrate_limit_per_sec: 5\nmax_concurrency: 4\nrequire_ownership_proof: true\n\nhosts:\n{entry_yaml}"),
+            true,
+        ),
+    };
+    // never write something the loader would reject, and make sure the new host really is in it
+    let check = Scope::from_yaml_str(&new_text).context("the updated scope file would be invalid; nothing was changed")?;
+    if !check.hosts.iter().any(|h| h.host == host) {
+        anyhow::bail!("internal: the new host did not end up in the scope; nothing was changed");
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, &new_text).with_context(|| format!("cannot write {}", path.display()))?;
+    // make sure the app reads this file from now on
+    save_scope_path(&path.to_string_lossy())?;
+    Ok(AddTargetResult { host, scheme, added: true, scope_path: path.display().to_string(), needs_ownership_proof: needs })
+}
+
+#[cfg(test)]
+mod add_target_tests {
+    use super::*;
+
+    #[test]
+    fn typed_addresses_are_reduced_to_a_scope_host() {
+        assert_eq!(parse_target_input("example.com").unwrap(), ("example.com".into(), "https"));
+        assert_eq!(parse_target_input("  HTTPS://Example.COM/path?q=1#x ").unwrap(), ("example.com".into(), "https"));
+        assert_eq!(parse_target_input("http://127.0.0.1:8088/").unwrap(), ("127.0.0.1:8088".into(), "http"));
+        assert_eq!(parse_target_input("https://app.example.com:8443").unwrap(), ("app.example.com:8443".into(), "https"));
+        assert_eq!(parse_target_input("http://localhost:3000").unwrap(), ("localhost:3000".into(), "http"));
+    }
+
+    #[test]
+    fn unsafe_or_nonsense_input_is_refused() {
+        for bad in ["", "   ", "ftp://example.com", "file:///etc/passwd", "javascript:alert(1)", "https://user:pw@example.com", "*.example.com", "exa mple.com", "intranet", "https://"] {
+            assert!(parse_target_input(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn a_new_site_is_appended_keeping_comments_and_existing_hosts() {
+        let dir = std::env::temp_dir().join(format!("vp-add-{}-{}", std::process::id(), rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("VULNPILOT_HOME", &dir);
+        // no scope yet: one is created, with the safe defaults
+        let r = add_target("https://First.example.com/x", false).unwrap();
+        assert!(r.added && r.needs_ownership_proof && r.host == "first.example.com");
+        let text = std::fs::read_to_string(&r.scope_path).unwrap();
+        assert!(text.contains("require_ownership_proof: true") && text.contains("active_ok: false"));
+        // a second one is appended; a repeat is a no-op
+        let r2 = add_target("second.example.com", true).unwrap();
+        assert!(r2.added);
+        assert!(!add_target("https://SECOND.example.com/other", false).unwrap().added);
+        let scope = Scope::load(Path::new(&r.scope_path)).unwrap();
+        assert_eq!(scope.hosts.iter().map(|h| h.host.as_str()).collect::<Vec<_>>(), vec!["first.example.com", "second.example.com"]);
+        assert!(!scope.hosts[0].active_ok && scope.hosts[1].active_ok);
+        // the app now reads that file, and the comment header survived the append
+        assert!(std::fs::read_to_string(&r.scope_path).unwrap().starts_with("# VulnPilot scope"));
+        assert_eq!(load_scope().0.host_count, 2);
+        // same name on a different port is a different host
+        assert!(add_target("http://second.example.com:8080", false).unwrap().added);
+
+        // hosts is not the last section: the file is rewritten and a backup kept
+        let custom = dir.join("custom.yaml");
+        std::fs::write(&custom, "hosts:\n  - host: a.example.com\nrate_limit_per_sec: 9\n").unwrap();
+        save_scope_path(custom.to_str().unwrap()).unwrap();
+        assert!(add_target("b.example.com", false).unwrap().added);
+        let s = Scope::load(&custom).unwrap();
+        assert_eq!((s.hosts.len(), s.rate_limit_per_sec), (2, 9));
+        assert!(dir.join("custom.yaml.bak").exists());
+    }
+}

@@ -83,3 +83,8 @@ select{color:var(--fg)}
 .scopeline{font-size:12px;margin-left:auto}
 
 @media(max-width:1560px){.scopeline{display:none}}
+.scrim{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding-top:14vh;backdrop-filter:blur(2px)}
+:root[data-theme="paper"] .scrim{background:rgba(29,42,34,.35)}
+.dialog{width:min(520px,92vw);background:var(--panel);border:1px solid var(--g);border-radius:8px;padding:18px 20px;box-shadow:0 12px 60px rgb(var(--acc) / .18)}
+.dialog input[type=text]{width:100%}
+.addbtn{padding:4px 12px;font-size:12px}

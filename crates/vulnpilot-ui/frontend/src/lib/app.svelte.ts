@@ -30,6 +30,8 @@ class AppState {
   theme = $state<ThemeId>('terminal');
   selectedFinding = $state<string | null>(null);
   toast = $state<string | null>(null);
+  addOpen = $state(false);
+  reconHost = $state<string | null>(null);
   version = $state(0); // bumped whenever stored data may have changed, so screens reload
 
   running = $state(false);
