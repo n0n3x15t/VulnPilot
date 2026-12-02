@@ -8,17 +8,21 @@ export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev
 export type Tab = (typeof TABS)[number];
 
 export const THEMES = [
-  { id: 'terminal', label: 'terminal', note: 'green on black (dark)', dot: '#6BFFB0' },
-  { id: 'amber', label: 'amber', note: 'amber CRT (dark)', dot: '#FFB454' },
-  { id: 'midnight', label: 'midnight', note: 'blue on navy (dark)', dot: '#8AB4FF' },
-  { id: 'paper', label: 'paper', note: 'ink on cream (light)', dot: '#0B7A4B' },
+  { id: 'terminal', label: 'terminal', note: 'green on black (dark)', dot: '#6BFFB0' , bg: '#050806' },
+  { id: 'amber', label: 'amber', note: 'amber CRT (dark)', dot: '#FFB454' , bg: '#0A0703' },
+  { id: 'midnight', label: 'midnight', note: 'blue on navy (dark)', dot: '#8AB4FF' , bg: '#060914' },
+  { id: 'paper', label: 'paper', note: 'ink on cream (light)', dot: '#0B7A4B' , bg: '#F6F3EA' },
 ] as const;
 export type ThemeId = (typeof THEMES)[number]['id'];
 
 /** The window frame (traffic lights, title text) follows the OS light/dark setting unless told otherwise. */
 export function applyWindowAppearance(t: ThemeId) {
   if (!inTauri) return;
-  getCurrentWindow().setTheme(t === 'paper' ? 'light' : 'dark').catch(() => { /* cosmetic only */ });
+  const w = getCurrentWindow();
+  w.setTheme(t === 'paper' ? 'light' : 'dark').catch(() => { /* cosmetic only */ });
+  // the native window behind the page (visible around the scrollbar) must match the theme too
+  const bg = THEMES.find((x) => x.id === t)?.bg;
+  if (bg) w.setBackgroundColor(bg).catch(() => { /* cosmetic only */ });
 }
 
 export function loadTheme(): ThemeId {

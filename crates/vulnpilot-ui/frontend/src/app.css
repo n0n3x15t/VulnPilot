@@ -9,7 +9,7 @@ button,input,select{font:inherit;color:inherit}
 button{cursor:pointer}
 a{color:var(--g)}
 ::selection{background:rgb(var(--acc) / .3)}
-::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:rgb(var(--acc) / .2);border-radius:5px}
+::-webkit-scrollbar{width:10px;height:10px;background:var(--bg)}::-webkit-scrollbar-track{background:var(--bg)}::-webkit-scrollbar-corner{background:var(--bg)}::-webkit-scrollbar-thumb{background:rgb(var(--acc) / .2);border-radius:5px}
 :focus-visible{outline:2px solid var(--g);outline-offset:2px}
 @keyframes type{from{width:0}}
 @keyframes blink{50%{opacity:0}}
