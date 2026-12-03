@@ -178,11 +178,19 @@ export function simulateScan(opts: ScanOptions, emit: (e: ScanEvent) => void, do
 }
 
 export function mockRecon(host: string, tools: ReconTool[]): ReconReport {
-  const all: ReconTool[] = ['dns', 'http', 'tls', 'headers', 'page', 'files', 'methods'];
+  const all: ReconTool[] = ['dns', 'http', 'tls', 'headers', 'page', 'files', 'methods', 'email', 'apispec', 'takeover', 'js'];
   const use = tools.length ? tools : all;
   const want = (x: ReconTool) => use.includes(x);
+  const findings: ReconReport['findings'] = [];
+  if (want('email')) findings.push({ check_id: 'email-auth', title: 'DMARC policy is p=none', severity: 'low', host, endpoint: '/', remediation: 'Move to p=quarantine, then p=reject.', evidence: { request: `${host} DNS`, note: 'DMARC is monitor-only (p=none)', snippet: null } });
+  if (want('apispec')) findings.push({ check_id: 'api-spec', title: 'GraphQL introspection enabled', severity: 'medium', host, endpoint: '/graphql', remediation: 'Disable introspection in production.', evidence: { request: 'GET /graphql', note: 'the GraphQL endpoint answers introspection queries, exposing the full schema', snippet: '{"data":{"__schema":{...}}}' } });
+  if (want('js')) findings.push({ check_id: 'js-secret', title: 'Secret in JavaScript: Stripe live key', severity: 'high', host, endpoint: '/', remediation: 'Remove the secret from client-side code and rotate it.', evidence: { request: 'GET (in-scope script)', note: 'a Stripe live key appears in client-side JavaScript', snippet: 'sk_live_[redacted]' } });
   return {
-    host, tools: use, stopped: false,
+    host, tools: use, stopped: false, findings,
+    email: want('email') ? { spf: 'v=spf1 include:_spf.a.com include:_spf.b.com include:_spf.c.com a mx -all', spf_lookups: 5, spf_all: '-all (hard fail)', dmarc: 'v=DMARC1; p=none', dmarc_policy: 'none', dmarc_pct: 100, dkim_selectors: ['google', 'selector1'], notes: [] } : null,
+    api_spec: want('apispec') ? [{ path: '/openapi.json', status: 200, kind: 'openapi/swagger document' }, { path: '/graphql', status: 200, kind: 'graphql (introspection enabled)' }] : [],
+    takeover: want('takeover') ? { cname: [`${host}.s3.amazonaws.com`], provider: 'AWS S3', vulnerable: false, note: 'CNAME points at AWS S3 (claimed — serving content)' } : null,
+    js: want('js') ? { scripts_analysed: 3, libraries: ['jQuery 3.4.1', 'Bootstrap 4.3.1'], endpoints: ['/api/v1/users', '/api/v1/orders', '/internal/debug'], secret_hits: ['Stripe live key'] } : null,
     dns: want('dns') ? {
       addresses: ['192.0.2.7', '2001:db8::7'], cname: [], ns: ['ns1.example-dns.net.', 'ns2.example-dns.net.'], mx: ['10 mail.example.com.'],
       txt: ['v=spf1 include:_spf.example.net -all', 'google-site-verification=abc'], caa: ['0 issue "letsencrypt.org"'], soa: ['ns1.example-dns.net. hostmaster.example.com. 2026113001 7200 3600 1209600 3600'],
@@ -326,3 +334,43 @@ export const traffic = {
   clear: () => { trafficState.entries = []; },
   setSettings: (s: TrafficSettings) => { if (s.port < 1024) throw new Error('pick a port from 1024 up'); trafficState.settings = { ...s }; return { ...s }; },
 };
+
+// External security tools (nmap, httpx, dalfox, sqlmap, …)
+import type { ToolInfo, ToolOutcome } from './types';
+
+const TOOL_MOCK: ToolInfo[] = [
+  { id: 'subfinder', summary: 'passive subdomain discovery from public sources', intensity: 'passive', installed: true, via_scan: false },
+  { id: 'dnsx', summary: 'DNS records (A/AAAA/CNAME/NS/MX/TXT) for the host', intensity: 'passive', installed: true, via_scan: false },
+  { id: 'httpx', summary: 'HTTP probe: status, title, server, detected technologies', intensity: 'passive', installed: true, via_scan: false },
+  { id: 'tlsx', summary: 'TLS certificate and configuration details', intensity: 'passive', installed: true, via_scan: false },
+  { id: 'whatweb', summary: 'web technology fingerprint', intensity: 'passive', installed: false, via_scan: false },
+  { id: 'wafw00f', summary: 'detect a WAF / CDN in front of the site', intensity: 'passive', installed: false, via_scan: false },
+  { id: 'katana', summary: 'crawl the site (GET only) and list reachable URLs', intensity: 'passive', installed: true, via_scan: false },
+  { id: 'naabu', summary: 'fast TCP connect port scan (top ports)', intensity: 'active', installed: true, via_scan: false },
+  { id: 'nmap', summary: 'TCP connect port scan with service/version detection', intensity: 'active', installed: true, via_scan: false },
+  { id: 'ffuf', summary: 'content discovery with a bounded wordlist', intensity: 'active', installed: true, via_scan: false },
+  { id: 'feroxbuster', summary: 'recursive content discovery with a bounded wordlist', intensity: 'active', installed: true, via_scan: false },
+  { id: 'dalfox', summary: 'reflected-XSS parameter analysis', intensity: 'active', installed: true, via_scan: false },
+  { id: 'nikto', summary: 'web server misconfiguration and known-issue scan', intensity: 'active', installed: true, via_scan: false },
+  { id: 'sqlmap', summary: 'SQL-injection DETECTION only (level 1, risk 1, no data access)', intensity: 'active', installed: false, via_scan: false },
+  { id: 'nuclei', summary: 'template scanner — runs inside the scan, through the scope proxy', intensity: 'active', installed: true, via_scan: true },
+];
+
+export const toolsList = (): ToolInfo[] => TOOL_MOCK.map((t) => ({ ...t }));
+
+export function toolsRun(host: string, tool: string, active: boolean): ToolOutcome {
+  const t = TOOL_MOCK.find((x) => x.id === tool);
+  if (!t) throw new Error(`no such tool: ${tool}`);
+  if (t.via_scan) throw new Error(`${tool} runs inside the scan through the scope proxy`);
+  if (!t.installed) throw new Error(`${tool} is not installed.`);
+  if (t.intensity === 'active' && !active) throw new Error(`this tool sends active payloads: run with --active and set active_ok: true for ${host}`);
+  const F = (sev: Sev, title: string, endpoint: string, note: string): ToolOutcome['findings'][number] => ({ check_id: tool, title, severity: sev, host, endpoint, remediation: 'Review and remediate.', evidence: { request: `${host} via ${tool}`, note, snippet: null } });
+  const out: Record<string, () => ToolOutcome> = {
+    nmap: () => ({ command: `nmap -sT -Pn -sV --top-ports 200 --max-rate 5 -oG - ${host}`, duration_ms: 8240, exit_ok: true, timed_out: false, note: null, findings: [F('medium', 'Sensitive service exposed on port 3306', 'tcp/3306', 'mysql 8.0 open on 3306/tcp')], facts: ['open tcp/80 http nginx 1.25', 'open tcp/443 https', 'open tcp/3306 mysql 8.0'] }),
+    httpx: () => ({ command: `httpx -json -u https://${host}`, duration_ms: 420, exit_ok: true, timed_out: false, note: null, findings: [], facts: [`200 https://${host} Example · nginx · WordPress, PHP`] }),
+    dalfox: () => ({ command: `dalfox url https://${host} --format json`, duration_ms: 15600, exit_ok: true, timed_out: false, note: null, findings: [F('high', 'Reflected XSS', '?q', "reflected XSS in parameter 'q' (CWE-79)")], facts: [] }),
+    sqlmap: () => ({ command: `sqlmap -u https://${host} --batch --level=1 --risk=1 --technique=BEUT`, duration_ms: 42000, exit_ok: true, timed_out: false, note: null, findings: [], facts: ['sqlmap: no injectable parameter found'] }),
+    subfinder: () => ({ command: `subfinder -d ${host}`, duration_ms: 3100, exit_ok: true, timed_out: false, note: null, findings: [], facts: [`subdomain www.${host}`, `subdomain api.${host}`, `subdomain mail.${host}`, `subdomain legacy.${host}`] }),
+  };
+  return (out[tool] ?? (() => ({ command: `${tool} ${host}`, duration_ms: 1200, exit_ok: true, timed_out: false, note: null, findings: [], facts: [`${tool} ran against ${host}`] })))();
+}

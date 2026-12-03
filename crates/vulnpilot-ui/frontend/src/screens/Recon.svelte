@@ -4,6 +4,7 @@
   import { buildSites } from '../lib/sites';
   import type { ReconReport, ReconTool, TargetRow } from '../lib/types';
   import SiteList from '../components/SiteList.svelte';
+  import Sev from '../components/Sev.svelte';
 
   const TOOLS: { id: ReconTool; label: string; hint: string }[] = [
     { id: 'dns', label: 'DNS', hint: 'A/AAAA, CNAME, NS, MX, TXT, CAA, SOA, SPF, DMARC, MTA-STS, TLS-RPT, BIMI' },
@@ -13,10 +14,14 @@
     { id: 'page', label: 'Page', hint: 'forms, scripts, third parties, links (listed, never fetched)' },
     { id: 'files', label: 'Files', hint: 'robots.txt, sitemap.xml, security.txt, humans.txt, openid-configuration' },
     { id: 'methods', label: 'Methods', hint: 'one OPTIONS request; advertised methods are never tried' },
+    { id: 'email', label: 'Email', hint: 'SPF lookup count (10 limit), DMARC policy strength, DKIM selectors' },
+    { id: 'apispec', label: 'API spec', hint: 'exposed OpenAPI/Swagger docs and GraphQL introspection' },
+    { id: 'takeover', label: 'Takeover', hint: 'dangling CNAME pointing at an unclaimed provider resource' },
+    { id: 'js', label: 'JavaScript', hint: 'old libraries, leaked secrets (redacted), API endpoints in your scripts' },
   ];
 
   let targets = $state<TargetRow[]>([]);
-  let picked = $state<Record<ReconTool, boolean>>({ dns: true, http: true, tls: true, headers: true, page: true, files: true, methods: true });
+  let picked = $state<Record<ReconTool, boolean>>({ dns: true, http: true, tls: true, headers: true, page: true, files: true, methods: true, email: true, apispec: true, takeover: true, js: true });
   let busy = $state(false);
   let reports = $state<Record<string, { r: ReconReport; at: string; ms: number }>>({});
   let error = $state<string | null>(null);
@@ -75,6 +80,23 @@
 
     {#if error}<div class="empty err">✖ {error}</div>{/if}
     {#if !r && !error}<div class="empty" style="padding:32px 16px">{busy ? 'Running…' : 'Choose the tools above and press Run recon.'}</div>{/if}
+
+    {#if r && r.findings.length}
+      <div style="border-bottom:1px solid var(--line);background:color-mix(in srgb, var(--bad) 7%, var(--panel))">
+        <div class="ph" style="background:transparent"><h2>Issues found · {r.findings.length}</h2><span class="hint">these deeper tools report findings, not just facts</span></div>
+        {#each r.findings as f, i (i)}
+          <div style="display:flex;gap:10px;align-items:baseline;padding:8px 16px;border-top:1px solid var(--line2)">
+            <Sev sev={f.severity} />
+            <div style="flex:1;min-width:0">
+              <div><b>{f.title}</b> <span class="t-mute mono" style="font-size:12px">{f.host}{f.endpoint}</span></div>
+              <div class="t-dim" style="font-size:12px;overflow-wrap:anywhere">{f.evidence.note}</div>
+              {#if f.evidence.snippet}<div class="mono t-mute" style="font-size:11px;overflow-wrap:anywhere">{f.evidence.snippet}</div>{/if}
+              <div class="t-dim" style="font-size:12px">Fix: {f.remediation}</div>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
 
     {#if r}
       <div style="flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(400px,1fr));align-content:start">
@@ -186,6 +208,54 @@
                 {#if r.methods.risky.length}<span class="t-warn" style="font-size:12px">{r.methods.risky.join(', ')} advertised: VulnPilot lists it but never tries it. Check it should be enabled.</span>{/if}
               </div>
             {/if}
+          </section>
+        {/if}
+
+        {#if r.email}
+          <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="em">
+            <div class="ph"><h2 id="em">Email authentication</h2><span class="hint">DNS only</span></div>
+            <dl class="kv" style="padding:10px 16px">
+              <dt>SPF</dt><dd class="mono" style="overflow-wrap:anywhere">{r.email.spf ?? '— none —'}</dd>
+              {#if r.email.spf}<dt>Lookups</dt><dd class={r.email.spf_lookups > 10 ? 't-bad' : r.email.spf_lookups > 7 ? 't-warn' : 't-good'}>{r.email.spf_lookups} / 10{r.email.spf_all ? ` · ${r.email.spf_all}` : ''}</dd>{/if}
+              <dt>DMARC</dt><dd class={r.email.dmarc_policy === 'reject' ? 't-good' : r.email.dmarc_policy === 'quarantine' ? 't-warn' : r.email.dmarc ? 't-warn' : 't-bad'}>{r.email.dmarc_policy ? `p=${r.email.dmarc_policy}${r.email.dmarc_pct != null && r.email.dmarc_pct < 100 ? ` · ${r.email.dmarc_pct}%` : ''}` : '— none —'}</dd>
+              <dt>DKIM</dt><dd>{r.email.dkim_selectors.join(', ') || 'no common selector found'}</dd>
+            </dl>
+            {#each r.email.notes as n}<div class="t-warn" style="padding:4px 16px;font-size:12px">{n}</div>{/each}
+          </section>
+        {/if}
+
+        {#if r.api_spec.length || r.tools.includes('apispec')}
+          <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="api">
+            <div class="ph"><h2 id="api">API surface</h2><span class="hint">{r.api_spec.length} exposed</span></div>
+            {#if r.api_spec.length}
+              <table class="tbl" style="font-size:12px"><tbody>
+                {#each r.api_spec as h (h.path)}<tr><td class="mono">{h.path}</td><td class="nw t-mute">{h.status}</td><td class="t-dim">{h.kind}</td></tr>{/each}
+              </tbody></table>
+            {:else}<div class="empty" style="padding:16px">No OpenAPI/Swagger document or GraphQL endpoint was reachable.</div>{/if}
+          </section>
+        {/if}
+
+        {#if r.takeover}
+          <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="tk">
+            <div class="ph"><h2 id="tk">Subdomain takeover</h2><span class="hint {r.takeover.vulnerable ? 't-bad' : 't-good'}">{r.takeover.vulnerable ? 'at risk' : 'clear'}</span></div>
+            <dl class="kv" style="padding:10px 16px">
+              <dt>CNAME</dt><dd class="mono" style="overflow-wrap:anywhere">{r.takeover.cname.join(' → ') || 'none'}</dd>
+              <dt>Provider</dt><dd>{r.takeover.provider ?? 'not a known takeover-prone provider'}</dd>
+            </dl>
+            <div class="t-dim" style="padding:0 16px 10px;font-size:12px">{r.takeover.note}</div>
+          </section>
+        {/if}
+
+        {#if r.js}
+          <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="js">
+            <div class="ph"><h2 id="js">JavaScript</h2><span class="hint">{r.js.scripts_analysed} script(s) analysed</span></div>
+            <div class="sect" style="border-bottom:0">
+              <span class="lbl">Libraries detected</span>
+              <div style="display:flex;flex-wrap:wrap;gap:6px">{#each r.js.libraries as l (l)}<span class="tag mono">{l}</span>{:else}<span class="t-mute">none detected</span>{/each}</div>
+              {#if r.js.secret_hits.length}<span class="lbl" style="margin-top:8px">Secrets (reported, values redacted)</span><div style="display:flex;flex-wrap:wrap;gap:6px">{#each r.js.secret_hits as s (s)}<span class="tag warn mono">{s}</span>{/each}</div>{/if}
+              <span class="lbl" style="margin-top:8px">Endpoints referenced · {r.js.endpoints.length}</span>
+              <div class="mono t-dim" style="font-size:12px;line-height:1.7;overflow-wrap:anywhere">{r.js.endpoints.join('  ') || 'none'}</div>
+            </div>
           </section>
         {/if}
       </div>

@@ -16,6 +16,7 @@
   import History from './screens/History.svelte';
   import Recon from './screens/Recon.svelte';
   import Traffic from './screens/Traffic.svelte';
+  import Tools from './screens/Tools.svelte';
 
   let badges = $state<Partial<Record<Tab, string>>>({});
   let scopeLine = $state('');
@@ -52,7 +53,7 @@
       (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'range'].includes((el as HTMLInputElement).type)));
     if (typing) { if (e.key === 'Escape') el!.blur(); return; }
     if (mod || e.altKey) return;
-    const n = Number(e.key);
+    const n = e.key === '0' ? 10 : Number(e.key);
     if (n >= 1 && n <= TABS.length) app.go(TABS[n - 1]);
     else if (e.key === 's') app.go('scan');
     else if (e.key === 't') { e.preventDefault(); app.themeOpen = true; }
@@ -75,7 +76,8 @@
     {:else if app.tab === 'kev'}<Kev />
     {:else if app.tab === 'history'}<History />
     {:else if app.tab === 'recon'}<Recon />
-    {:else}<Traffic />{/if}
+    {:else if app.tab === 'traffic'}<Traffic />
+    {:else}<Tools />{/if}
   </main>
 </div>
 

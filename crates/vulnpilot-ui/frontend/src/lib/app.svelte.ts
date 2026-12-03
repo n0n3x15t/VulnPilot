@@ -4,9 +4,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, inTauri } from './api';
 import type { ScanDone, ScanEvent, ScanOptions, TorStatus } from './types';
 
-export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev', 'history', 'recon', 'traffic'] as const;
+export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev', 'history', 'recon', 'traffic', 'tools'] as const;
 export type Tab = (typeof TABS)[number];
-export const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', targets: 'Targets', scan: 'Scan', findings: 'Findings', packages: 'Packages', kev: 'KEV feed', history: 'History', recon: 'Recon', traffic: 'Traffic' };
+export const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', targets: 'Targets', scan: 'Scan', findings: 'Findings', packages: 'Packages', kev: 'KEV feed', history: 'History', recon: 'Recon', traffic: 'Traffic', tools: 'Tools' };
 
 export const THEMES = [
   { id: 'graphite', label: 'Graphite', note: 'dark, orange accent', dot: '#FF8A3D', bg: '#0E0F11', dark: true },

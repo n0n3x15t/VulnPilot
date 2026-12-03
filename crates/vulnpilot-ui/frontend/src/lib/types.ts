@@ -93,7 +93,7 @@ export interface ScanResultView {
 }
 export type ScanDone = { ok: ScanResultView } | { error: string };
 
-export type ReconTool = 'dns' | 'http' | 'tls' | 'headers' | 'page' | 'files' | 'methods';
+export type ReconTool = 'dns' | 'http' | 'tls' | 'headers' | 'page' | 'files' | 'methods' | 'email' | 'apispec' | 'takeover' | 'js';
 export interface DnsRecon { addresses: string[]; cname: string[]; ns: string[]; mx: string[]; txt: string[]; caa: string[]; soa: string[]; spf: string | null; dmarc: string | null; mta_sts: string | null; tls_rpt: string | null; bimi: string | null; errors: string[] }
 export interface Hop { url: string; status: number; location: string | null; note: string | null }
 export interface HttpRecon {
@@ -109,7 +109,16 @@ export interface HeadersRecon { grade: string; checks: HeaderCheck[] }
 export interface FormInfo { action: string; method: string; inputs: number; password: boolean; file_upload: boolean }
 export interface ScriptInfo { src: string; third_party: boolean; integrity: boolean }
 export interface PageRecon { forms: FormInfo[]; scripts: ScriptInfo[]; inline_scripts: number; iframes: string[]; internal_paths: string[]; internal_links: number; external_hosts: string[]; notes: string[] }
-export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; tls: TlsRecon | null; headers: HeadersRecon | null; page: PageRecon | null; files: FileRecon[]; methods: MethodsRecon | null; stopped: boolean }
+export interface EmailRecon { spf: string | null; spf_lookups: number; spf_all: string | null; dmarc: string | null; dmarc_policy: string | null; dmarc_pct: number | null; dkim_selectors: string[]; notes: string[] }
+export interface ApiSpecHit { path: string; status: number; kind: string }
+export interface TakeoverResult { cname: string[]; provider: string | null; vulnerable: boolean; note: string }
+export interface JsRecon { scripts_analysed: number; libraries: string[]; endpoints: string[]; secret_hits: string[] }
+export interface ReconFinding { check_id: string; title: string; severity: Sev; host: string; endpoint: string; remediation: string; evidence: { request: string; note: string; snippet: string | null } }
+export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; tls: TlsRecon | null; headers: HeadersRecon | null; page: PageRecon | null; files: FileRecon[]; methods: MethodsRecon | null; email: EmailRecon | null; api_spec: ApiSpecHit[]; takeover: TakeoverResult | null; js: JsRecon | null; findings: ReconFinding[]; stopped: boolean }
+
+// External security tools (nmap, httpx, dalfox, sqlmap, …)
+export interface ToolInfo { id: string; summary: string; intensity: 'passive' | 'active'; installed: boolean; via_scan: boolean }
+export interface ToolOutcome { command: string; duration_ms: number; exit_ok: boolean; timed_out: boolean; findings: ReconFinding[]; facts: string[]; note: string | null }
 
 export interface AddTargetResult { host: string; scheme: 'http' | 'https'; added: boolean; scope_path: string; needs_ownership_proof: boolean }
 

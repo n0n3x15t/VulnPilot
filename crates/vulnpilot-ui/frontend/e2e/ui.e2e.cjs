@@ -21,10 +21,10 @@ const t = async (name, fn) => {
   const rows = () => p.locator('main tbody tr').count();
   const main = () => p.locator('main').innerText();
   const overflow = () => p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  const names = ['Overview', 'Targets', 'Scan', 'Findings', 'Packages', 'KEV feed', 'History', 'Recon', 'Traffic'];
+  const names = ['Overview', 'Targets', 'Scan', 'Findings', 'Packages', 'KEV feed', 'History', 'Recon', 'Traffic', 'Tools'];
 
-  await t('keys 1-9 switch screens', async () => {
-    for (const [i, n] of names.entries()) { await p.keyboard.press(String(i + 1)); assert((await tab()).includes(n), `${i + 1} -> ${n}`); }
+  await t('number keys switch screens (0 = the 10th)', async () => {
+    for (const [i, n] of names.entries()) { await p.keyboard.press(i === 9 ? '0' : String(i + 1)); assert((await tab()).includes(n), `${i === 9 ? '0' : i + 1} -> ${n}`); }
   });
   await t('every screen renders and has no sideways scroll (1440 and 1000 px)', async () => {
     for (const w of [1440, 1000]) {
@@ -108,13 +108,13 @@ const t = async (name, fn) => {
     assert(Number(await p.locator('.stat:has-text("Blocked") .v').innerText()) >= 1);
     assert((await p.locator('[role=log]').innerText()).includes('BLOCKED'));
   });
-  await t('recon: all seven tools render; tool toggles; site switch', async () => {
+  await t('recon: all tools render; tool toggles; site switch', async () => {
     await p.keyboard.press('8'); await p.waitForTimeout(300);
     await p.click('text=Run recon'); await p.waitForTimeout(1200);
     const txt = await main();
-    for (const s of ['DNS', 'Mail security', 'HTTP', 'Cookies', 'TLS certificate', 'Security headers', 'Page map', 'Well-known files']) assert(txt.includes(s), `missing ${s}`);
+    for (const s of ['DNS', 'Mail security', 'HTTP', 'Cookies', 'TLS certificate', 'Security headers', 'Page map', 'Well-known files', 'Email authentication', 'API surface', 'Subdomain takeover', 'JavaScript']) assert(txt.includes(s), `missing ${s}`);
     assert(txt.includes('grade'));
-    for (const tl of ['DNS', 'HTTP', 'TLS', 'Headers', 'Page', 'Files', 'Methods']) await p.click(`label.chip:has-text("${tl}")`);
+    for (const tl of ['DNS', 'HTTP', 'TLS', 'Headers', 'Page', 'Files', 'Methods', 'Email', 'API spec', 'Takeover', 'JavaScript']) await p.click(`label.chip:has-text("${tl}")`);
     assert(await p.locator('button:has-text("Run again")').isDisabled(), 'no tool selected');
     await p.click('.item:has-text("app.example.com")'); await p.waitForTimeout(200);
     assert((await p.locator('main h1').innerText()).includes('app.example.com'));
@@ -232,6 +232,27 @@ const t = async (name, fn) => {
     await p.click('button:has-text("Setup")'); await p.waitForTimeout(200);
     await p.click('button:has-text("Remove everything")'); await p.click('button:has-text("Yes, remove")'); await p.waitForTimeout(400);
     assert((await main()).includes('Create certificate'), 'back to a clean setup');
+  });
+  await t('tools: install state and active-gating shown, passive tool runs', async () => {
+    await p.keyboard.press('0'); await p.waitForTimeout(200); // Tools screen
+    const txt = await main();
+    assert(txt.includes('subfinder') && txt.includes('sqlmap'), 'tools listed');
+    assert(txt.includes('not installed'), 'missing tools marked');
+    assert(txt.includes('runs inside the scan'), 'nuclei shown as integrated');
+    // example.com is passive-only by default: active tools are gated
+    assert(txt.includes('host not opted in') || txt.includes('needs active mode'), 'active tools gated off');
+    // run a passive tool
+    await p.locator('[data-tool="subfinder"] button:has-text("Run")').click();
+    await p.waitForTimeout(1100);
+    assert((await main()).includes('subdomain'), 'passive tool produced facts');
+  });
+  await t('tools: recon deep tools surface findings', async () => {
+    await p.keyboard.press('8'); await p.waitForTimeout(200); // Recon
+    await p.click('button:has-text("Run recon")'); await p.waitForTimeout(1200);
+    const txt = await main();
+    assert(txt.includes('Issues found'), 'recon findings banner');
+    assert(txt.includes('Email authentication') && txt.includes('Subdomain takeover'), 'deep sections render');
+    assert(txt.includes('[redacted]') || txt.includes('redacted'), 'js secret is redacted');
   });
   await t('reduced motion is respected', async () => {
     const q = await ctx.newPage(); await q.emulateMedia({ reducedMotion: 'reduce' }); await q.goto(URL); await q.waitForTimeout(300);

@@ -6,6 +6,7 @@ import type {
   AddTargetResult, TorSettings, TorStatus, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
   TrafficEntry, TrafficEntrySummary, TrafficSaved, TrafficSettings as TrafficSettingsT, TrafficStatus,
+  ToolInfo, ToolOutcome,
 } from './types';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -49,6 +50,8 @@ export const api = {
   trafficClear: (): Promise<void> => (inTauri ? invoke('traffic_clear') : later(mock.traffic.clear(), 50)),
   trafficSetSettings: (settings: TrafficSettingsT): Promise<TrafficSettingsT> => (inTauri ? invoke('traffic_set_settings', { settings }) : later(mock.traffic.setSettings(settings), 50)),
   runRecon: (host: string, tools: ReconTool[]): Promise<ReconReport> => (inTauri ? invoke('run_recon', { host, tools }) : later(mock.mockRecon(host, tools), 700)),
+  toolsList: (): Promise<ToolInfo[]> => (inTauri ? invoke('tools_list') : later(mock.toolsList(), 60)),
+  toolsRun: (host: string, tool: string, active: boolean): Promise<ToolOutcome> => (inTauri ? invoke('tools_run', { host, tool, active }) : new Promise((res, rej) => setTimeout(() => { try { res(mock.toolsRun(host, tool, active)); } catch (e) { rej(e instanceof Error ? e.message : String(e)); } }, 900))),
   scanRunning: (): Promise<boolean> => (inTauri ? invoke('scan_running') : later(cancelMock !== null, 10)),
 
   startScan(opts: ScanOptions): Promise<void> {

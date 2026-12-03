@@ -233,6 +233,49 @@ async fn run_recon(host: String, tools: Vec<String>) -> Res<vulnpilot_core::reco
     .map_err(e)
 }
 
+// ---- External tools (nmap, httpx, dalfox, sqlmap, …) under the usual gates --------------------------------
+
+#[derive(serde::Serialize)]
+struct ToolInfo {
+    id: String,
+    summary: String,
+    intensity: String,
+    installed: bool,
+    via_scan: bool,
+}
+
+/// The registered external tools and whether each is installed (for the Tools screen).
+#[tauri::command]
+fn tools_list() -> Vec<ToolInfo> {
+    vulnpilot_core::tools::TOOLS
+        .iter()
+        .map(|t| ToolInfo {
+            id: t.id.to_string(),
+            summary: t.summary.to_string(),
+            intensity: format!("{:?}", t.intensity).to_lowercase(),
+            installed: vulnpilot_core::tools::installed(t.bin),
+            via_scan: t.via_scan,
+        })
+        .collect()
+}
+
+/// Run one external tool against one in-scope host. Enforces ownership proof, scope, active opt-in, Tor-off.
+#[tauri::command]
+async fn tools_run(host: String, tool: String, active: bool, timeout: Option<u64>) -> Res<vulnpilot_core::tools::Outcome> {
+    pipeline::run_tool(pipeline::ToolRequest {
+        scope: scope()?,
+        host,
+        tool,
+        active,
+        audit_log: paths::audit_log_path(),
+        token_path: paths::config_dir().join("tokens.json"),
+        timeout: std::time::Duration::from_secs(timeout.unwrap_or(300)),
+        resolver: None,
+    })
+    .await
+    .map_err(e)
+}
+
 // ---- Traffic (read-only capture of your own browsing of in-scope sites) ------------------------------------
 
 use vulnpilot_core::traffic::manager::{TrafficManager, TrafficSettings, TrafficStatus};
@@ -375,6 +418,8 @@ pub fn run() {
             kev_sync,
             run_audit,
             run_recon,
+            tools_list,
+            tools_run,
             get_ownership_info,
             tor_status,
             traffic_status,
