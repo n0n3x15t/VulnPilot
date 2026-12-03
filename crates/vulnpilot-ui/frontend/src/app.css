@@ -42,6 +42,10 @@ code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
 .shell{display:flex;min-height:100vh}
 .side{flex:0 0 208px;position:sticky;top:0;height:100vh;box-sizing:border-box;padding:14px 10px;border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;gap:2px}
 .side .brand{display:flex;align-items:center;gap:8px;padding:2px 8px 14px}
+/* macOS overlay title bar: reserve space at the top of the sidebar so the window's traffic-light buttons
+   don't sit on top of the logo. The brand strip is a Tauri drag region (data-tauri-drag-region) so the
+   window can still be moved by it. */
+html[data-os="mac"] .side{padding-top:36px}
 .navlink{display:flex;align-items:center;justify-content:space-between;min-height:34px;padding:0 8px;border-radius:6px;border:0;background:transparent;color:var(--dim);text-align:left;width:100%}
 .navlink:hover{background:var(--hover);color:var(--fg)}
 .navlink.on{background:var(--sel);color:var(--fg);font-weight:600}

@@ -7,7 +7,7 @@
 </script>
 
 <nav class="side" aria-label="Main">
-  <div class="brand"><Logo /></div>
+  <div class="brand" data-tauri-drag-region><Logo /></div>
   {#each TABS as t, i (t)}
     <button class="navlink" class:on={app.tab === t} aria-current={app.tab === t ? 'page' : undefined} onclick={() => app.go(t)} title="{TAB_LABEL[t]} ({i + 1})">
       <span>{TAB_LABEL[t]}</span>
