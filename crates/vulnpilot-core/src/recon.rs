@@ -33,10 +33,18 @@ pub enum Tool {
     Page,
     Files,
     Methods,
+    /// Email authentication depth (SPF lookup count, DMARC strength, DKIM selectors).
+    Email,
+    /// Exposed API descriptions (OpenAPI/Swagger, GraphQL introspection).
+    ApiSpec,
+    /// Dangling-CNAME subdomain-takeover fingerprinting.
+    Takeover,
+    /// JavaScript analysis (old libraries, leaked secrets, endpoints).
+    Js,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 7] = [Tool::Dns, Tool::Http, Tool::Tls, Tool::Headers, Tool::Page, Tool::Files, Tool::Methods];
+    pub const ALL: [Tool; 11] = [Tool::Dns, Tool::Http, Tool::Tls, Tool::Headers, Tool::Page, Tool::Files, Tool::Methods, Tool::Email, Tool::ApiSpec, Tool::Takeover, Tool::Js];
     pub fn parse(s: &str) -> Option<Tool> {
         match s.to_ascii_lowercase().as_str() {
             "dns" => Some(Tool::Dns),
@@ -46,6 +54,10 @@ impl Tool {
             "tls" => Some(Tool::Tls),
             "headers" => Some(Tool::Headers),
             "page" => Some(Tool::Page),
+            "email" => Some(Tool::Email),
+            "apispec" | "api" => Some(Tool::ApiSpec),
+            "takeover" => Some(Tool::Takeover),
+            "js" => Some(Tool::Js),
             _ => None,
         }
     }
@@ -125,12 +137,25 @@ pub struct ReconReport {
     pub page: Option<crate::recon_extra::PageRecon>,
     pub files: Vec<FileRecon>,
     pub methods: Option<MethodsRecon>,
+    #[serde(default)]
+    pub email: Option<crate::recon_deep::EmailRecon>,
+    #[serde(default)]
+    pub api_spec: Vec<crate::recon_deep::ApiSpecHit>,
+    #[serde(default)]
+    pub takeover: Option<crate::recon_deep::TakeoverResult>,
+    #[serde(default)]
+    pub js: Option<crate::recon_deep::JsRecon>,
+    /// Security issues these deeper tools found (the original recon tools report none).
+    #[serde(default)]
+    pub findings: Vec<crate::model::Finding>,
     pub stopped: bool,
 }
 
 // ---- pure analysis (unit-tested) ---------------------------------------------------------------------------
 
 static TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
+static SCRIPT_SRC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)<script[^>]+src=["']([^"']+)["']"#).unwrap());
+static SCRIPT_INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<script(?:\s[^>]*)?>(.*?)</script>").unwrap());
 
 /// `<title>` text, whitespace-collapsed and capped. Untrusted: callers render it as text.
 pub fn page_title(html: &str) -> Option<String> {
@@ -375,15 +400,17 @@ pub async fn methods(client: &ScopedClient, entry: &HostEntry) -> MethodsRecon {
 /// Run the chosen tools against one in-scope host. `dns` is `None` when no resolver is available.
 pub async fn run(client: &ScopedClient, dns_client: Option<&ScopedDns>, entry: &HostEntry, tools: &[Tool]) -> ReconReport {
     let want = |t: Tool| tools.contains(&t);
-    let mut rep = ReconReport { host: entry.host.clone(), tools: tools.to_vec(), dns: None, http: None, tls: None, headers: None, page: None, files: vec![], methods: None, stopped: false };
+    let mut rep = ReconReport { host: entry.host.clone(), tools: tools.to_vec(), dns: None, http: None, tls: None, headers: None, page: None, files: vec![], methods: None, email: None, api_spec: vec![], takeover: None, js: None, findings: vec![], stopped: false };
     if want(Tool::Dns) {
         if let Some(d) = dns_client {
             rep.dns = Some(dns(d, entry.hostname()).await);
         }
     }
-    // one walk to the home page serves the http, tls, headers and page tools
-    if (want(Tool::Http) || want(Tool::Tls) || want(Tool::Headers) || want(Tool::Page)) && !client.is_stopped() {
+    // one walk to the home page serves http, tls, headers, page — and is reused by takeover and js.
+    let mut home_text: Option<String> = None;
+    if (want(Tool::Http) || want(Tool::Tls) || want(Tool::Headers) || want(Tool::Page) || want(Tool::Takeover) || want(Tool::Js)) && !client.is_stopped() {
         let (summary, home, cert) = fetch_home(client, entry).await;
+        home_text = home.as_ref().map(|r| r.text());
         if want(Tool::Tls) {
             rep.tls = Some(match (&cert, entry.scheme) {
                 (Some(der), _) => crate::recon_extra::parse_cert(der, entry.hostname(), time::OffsetDateTime::now_utc()),
@@ -409,8 +436,124 @@ pub async fn run(client: &ScopedClient, dns_client: Option<&ScopedDns>, entry: &
     if want(Tool::Methods) && !client.is_stopped() {
         rep.methods = Some(methods(client, entry).await);
     }
+    if want(Tool::Email) && !client.is_stopped() {
+        if let Some(d) = dns_client {
+            let (r, f) = email_recon(d, entry).await;
+            rep.email = Some(r);
+            rep.findings.extend(f);
+        }
+    }
+    if want(Tool::ApiSpec) && !client.is_stopped() {
+        let (hits, f) = apispec_recon(client, entry).await;
+        rep.api_spec = hits;
+        rep.findings.extend(f);
+    }
+    if want(Tool::Takeover) && !client.is_stopped() {
+        if let Some(d) = dns_client {
+            let (r, f) = takeover_recon(d, client, entry, home_text.as_deref()).await;
+            rep.takeover = Some(r);
+            rep.findings.extend(f);
+        }
+    }
+    if want(Tool::Js) && !client.is_stopped() {
+        let (r, f) = js_recon(client, entry, home_text.as_deref()).await;
+        rep.js = Some(r);
+        rep.findings.extend(f);
+    }
     rep.stopped = client.is_stopped();
     rep
+}
+
+/// Email authentication depth: SPF (host TXT), DMARC (`_dmarc`), and common DKIM selectors.
+pub async fn email_recon(dns: &ScopedDns, entry: &HostEntry) -> (crate::recon_deep::EmailRecon, Vec<crate::model::Finding>) {
+    let host = entry.hostname();
+    let spf = dns.txt(host, ID).await.ok().and_then(|v| spf_of(&v));
+    let dmarc = dns.txt(&format!("_dmarc.{host}"), ID).await.ok().and_then(|v| dmarc_of(&v));
+    let mut selectors = Vec::new();
+    for sel in crate::recon_deep::DKIM_SELECTORS {
+        if let Ok(v) = dns.txt(&format!("{sel}._domainkey.{host}"), ID).await {
+            if v.iter().any(|t| t.contains("v=DKIM1") || t.contains("p=")) {
+                selectors.push(sel.to_string());
+            }
+        }
+    }
+    crate::recon_deep::email_report(entry, spf, dmarc, selectors)
+}
+
+/// GET a short list of API-description paths and classify what answers.
+pub async fn apispec_recon(client: &ScopedClient, entry: &HostEntry) -> (Vec<crate::recon_deep::ApiSpecHit>, Vec<crate::model::Finding>) {
+    let mut hits = Vec::new();
+    let mut findings = Vec::new();
+    for path in crate::recon_deep::API_SPEC_PATHS {
+        if client.is_stopped() {
+            break;
+        }
+        let Ok(url) = entry.base_url().join(path) else { continue };
+        if let Ok(resp) = client.get(&url, ID).await {
+            let body = resp.text();
+            if let Some((hit, finding)) = crate::recon_deep::classify_api_hit(path, resp.status, &body) {
+                hits.push(hit);
+                if let Some(mut f) = finding {
+                    f.host = entry.hostname().to_string();
+                    findings.push(f);
+                }
+            }
+        }
+    }
+    (hits, findings)
+}
+
+/// Subdomain-takeover check: CNAME chain + the home page's unclaimed-resource fingerprint. Reuses the shared
+/// home-page body when recon already fetched it, so no extra request is sent.
+pub async fn takeover_recon(dns: &ScopedDns, client: &ScopedClient, entry: &HostEntry, home: Option<&str>) -> (crate::recon_deep::TakeoverResult, Option<crate::model::Finding>) {
+    let cname = dns.records(entry.hostname(), "CNAME", ID).await.unwrap_or_default();
+    let owned;
+    let body = match home {
+        Some(b) => b,
+        None => {
+            owned = client.get(&entry.base_url(), ID).await.map(|r| r.text()).unwrap_or_default();
+            &owned
+        }
+    };
+    crate::recon_deep::takeover_check(entry, &cname, body)
+}
+
+/// Analyse the home page's inline JavaScript and its same-host external scripts. Reuses the shared home-page
+/// body when available; only the external scripts cost extra (bounded) requests.
+pub async fn js_recon(client: &ScopedClient, entry: &HostEntry, home: Option<&str>) -> (crate::recon_deep::JsRecon, Vec<crate::model::Finding>) {
+    let owned;
+    let home = match home {
+        Some(b) => b,
+        None => {
+            owned = client.get(&entry.base_url(), ID).await.map(|r| r.text()).unwrap_or_default();
+            &owned
+        }
+    };
+    let mut js = String::new();
+    // inline <script> bodies
+    for cap in SCRIPT_INLINE.captures_iter(home).take(40) {
+        js.push_str(&cap[1]);
+        js.push('\n');
+    }
+    // same-host external scripts (out-of-scope hosts are refused by the client, so only in-scope ones load)
+    let mut fetched = 0;
+    for cap in SCRIPT_SRC.captures_iter(home).take(30) {
+        if client.is_stopped() {
+            break;
+        }
+        let Ok(url) = entry.base_url().join(&cap[1]) else { continue };
+        if !entry.matches(&url) {
+            continue; // off-host script: listed by `page`, never fetched here
+        }
+        if let Ok(resp) = client.get(&url, ID).await {
+            js.push_str(&resp.text());
+            js.push('\n');
+            fetched += 1;
+        }
+    }
+    let (mut r, f) = crate::recon_deep::analyse_js(entry, &js);
+    r.scripts_analysed = fetched;
+    (r, f)
 }
 
 /// Plain-text rendering for the CLI. Everything shown here came from the target: terminal control
@@ -487,6 +630,37 @@ pub fn to_text(r: &ReconReport) -> String {
             o.push_str(&format!("  risky      {} (advertised; not tested)\n", m.risky.join(", ")));
         }
     }
+    if let Some(e) = &r.email {
+        o.push_str("EMAIL AUTH\n");
+        o.push_str(&format!("  spf        {}\n", e.spf.as_deref().map(clean).unwrap_or_else(|| "(none)".into())));
+        if e.spf.is_some() {
+            o.push_str(&format!("             {} DNS lookup(s){}\n", e.spf_lookups, e.spf_all.as_deref().map(|a| format!(" · {a}")).unwrap_or_default()));
+        }
+        o.push_str(&format!("  dmarc      {}\n", e.dmarc_policy.as_deref().map(|p| format!("p={p}")).unwrap_or_else(|| "(none)".into())));
+        list(&mut o, "dkim", &e.dkim_selectors);
+        list(&mut o, "notes", &e.notes);
+    }
+    if !r.api_spec.is_empty() {
+        o.push_str("API SPEC\n");
+        for h in &r.api_spec {
+            o.push_str(&format!("  {:<3} {:<28} {}\n", h.status, clean(&h.path), clean(&h.kind)));
+        }
+    }
+    if let Some(t) = &r.takeover {
+        o.push_str(&format!("TAKEOVER\n  {}\n", clean(&t.note)));
+    }
+    if let Some(j) = &r.js {
+        o.push_str(&format!("JAVASCRIPT ({} script(s) analysed)\n", j.scripts_analysed));
+        list(&mut o, "libraries", &j.libraries);
+        list(&mut o, "endpoints", &j.endpoints);
+        list(&mut o, "secrets", &j.secret_hits);
+    }
+    if !r.findings.is_empty() {
+        o.push_str(&format!("FINDINGS ({})\n", r.findings.len()));
+        for f in &r.findings {
+            o.push_str(&format!("  [{}] {} — {}\n", f.severity.label(), clean(&f.location()), clean(&f.title)));
+        }
+    }
     if r.stopped {
         o.push_str("(stopped early)\n");
     }
@@ -550,10 +724,10 @@ mod tests {
 
     #[test]
     fn report_json_keeps_the_field_names_the_front_end_expects() {
-        let r = ReconReport { host: "a".into(), tools: Tool::ALL.to_vec(), dns: Some(DnsRecon::default()), http: Some(HttpRecon::default()), tls: Some(Default::default()), headers: Some(Default::default()), page: Some(Default::default()), files: vec![FileRecon { path: "/x".into(), found: false, status: None, summary: vec![] }], methods: Some(MethodsRecon::default()), stopped: false };
+        let r = ReconReport { host: "a".into(), tools: Tool::ALL.to_vec(), dns: Some(DnsRecon::default()), http: Some(HttpRecon::default()), tls: Some(Default::default()), headers: Some(Default::default()), page: Some(Default::default()), files: vec![FileRecon { path: "/x".into(), found: false, status: None, summary: vec![] }], methods: Some(MethodsRecon::default()), email: None, api_spec: vec![], takeover: None, js: None, findings: vec![], stopped: false };
         let v = serde_json::to_value(&r).unwrap();
-        assert_eq!(v["tools"], serde_json::json!(["dns", "http", "tls", "headers", "page", "files", "methods"]));
-        for k in ["tls", "headers", "page"] { assert!(v.get(k).is_some(), "{k}"); }
+        assert_eq!(v["tools"], serde_json::json!(["dns", "http", "tls", "headers", "page", "files", "methods", "email", "api_spec", "takeover", "js"]));
+        for k in ["tls", "headers", "page", "api_spec", "findings"] { assert!(v.get(k).is_some(), "{k}"); }
         for k in ["mta_sts", "tls_rpt", "bimi"] { assert!(v["dns"].get(k).is_some(), "dns.{k}"); }
         for k in ["edge", "cookie_flags"] { assert!(v["http"].get(k).is_some(), "http.{k}"); }
         for k in ["addresses", "cname", "ns", "mx", "txt", "caa", "soa", "spf", "dmarc", "errors"] { assert!(v["dns"].get(k).is_some(), "dns.{k}"); }
@@ -574,6 +748,11 @@ mod tests {
             page: None,
             files: vec![],
             methods: None,
+            email: None,
+            api_spec: vec![],
+            takeover: None,
+            js: None,
+            findings: vec![],
             stopped: false,
         };
         let t = to_text(&r);

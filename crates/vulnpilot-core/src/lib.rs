@@ -28,6 +28,7 @@ pub mod paths;
 pub mod pipeline;
 pub mod recon;
 pub mod recon_extra;
+pub mod recon_deep;
 pub mod redact;
 pub mod report;
 pub mod registry;
