@@ -352,3 +352,48 @@ pub async fn run_recon(req: ReconRequest) -> Result<crate::recon::ReconReport> {
     let dns = crate::dns::ScopedDns::new(resolver, client.clone());
     Ok(crate::recon::run(&client, Some(&dns), &entry, &req.tools).await)
 }
+
+// ---- external tools (nmap, sqlmap, dalfox, …): the ownership gate is the hard requirement -----------------
+
+pub struct ToolRequest {
+    pub scope: Scope,
+    pub host: String,
+    pub tool: String,
+    pub active: bool,
+    pub audit_log: PathBuf,
+    pub token_path: PathBuf,
+    pub timeout: std::time::Duration,
+    /// Test hook for the ownership resolver.
+    pub resolver: Option<Arc<dyn crate::dns::Dns>>,
+}
+
+/// Run one external tool against one in-scope host. The gates (ownership proof, scope, active opt-in, Tor,
+/// install) are enforced here and again inside [`crate::tools::run`]; ownership is the hard one and is proven
+/// before an [`crate::tools::Authorized`] token is minted.
+pub async fn run_tool(req: ToolRequest) -> Result<crate::tools::Outcome> {
+    use crate::tools::{self, Authorized};
+    let tool = tools::by_id(&req.tool).ok_or_else(|| anyhow::anyhow!("no such tool: {}", req.tool))?;
+    let entry = req.scope.find_host(&req.host).cloned().with_context(|| format!("{} is not in the scope file: refusing to touch it", req.host))?;
+    let tor_on = crate::tor::is_on();
+    if tor_on {
+        anyhow::bail!("{}", tools::Refusal::TorMode);
+    }
+
+    let auth = if req.scope.require_ownership_proof {
+        let resolver: Arc<dyn crate::dns::Dns> = match req.resolver.clone() {
+            Some(r) => r,
+            None => crate::tor::resolver().context("cannot start the DNS resolver")?,
+        };
+        let tokens = TokenStore::load(&req.token_path)?;
+        let Some(token) = tokens.get(entry.hostname()).map(str::to_string) else {
+            anyhow::bail!("no ownership token yet. Run: vulnpilot-cli verify {}", entry.hostname());
+        };
+        let v = ownership::verify_host(resolver.as_ref(), entry.hostname(), &token).await;
+        Authorized::proven(&v).ok_or_else(|| anyhow::anyhow!("ownership not proven ({v:?}). Run: vulnpilot-cli verify {}", entry.hostname()))?
+    } else {
+        Authorized::proof_not_required()
+    };
+
+    let opts = tools::RunOptions { rate_per_sec: req.scope.rate_limit_per_sec, audit_log: Some(req.audit_log.clone()), timeout: req.timeout };
+    tools::run(tool, &req.scope, &req.host, req.active, tor_on, &opts, &auth).await.map_err(|r| anyhow::anyhow!("{r}"))
+}

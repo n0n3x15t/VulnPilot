@@ -54,6 +54,28 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum ToolsAction {
+    /// List the registered external tools, which are installed, and which need --active
+    List,
+    /// Run one tool against one in-scope host
+    Run {
+        /// Tool id: subfinder, dnsx, httpx, tlsx, whatweb, wafw00f, katana, naabu, nmap, ffuf, feroxbuster, dalfox, nikto, sqlmap
+        tool: String,
+        /// Host as written in scope.yaml
+        host: String,
+        /// Enable active tools (port scans, injection probes). The host also needs active_ok: true.
+        #[arg(long)]
+        active: bool,
+        /// Kill the tool after this many seconds (default 300)
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum TrafficAction {
     /// Create the VulnPilot certificate for the current scope (name-constrained to it)
     Setup {
@@ -142,6 +164,12 @@ enum Command {
     Traffic {
         #[command(subcommand)]
         action: TrafficAction,
+    },
+    /// Run an external security tool (nmap, httpx, dalfox, sqlmap, …) against one in-scope host, under the
+    /// usual gates: ownership proven, in scope, active tools need --active + active_ok, Tor off, audit-logged.
+    Tools {
+        #[command(subcommand)]
+        action: ToolsAction,
     },
     /// Read-only recon of an in-scope host: DNS records, HTTP fingerprint and redirect chain,
     /// robots/sitemap/security.txt, advertised methods. Same scope, ownership, rate limit and audit log as a scan.
@@ -310,6 +338,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Verify { host } => verify(&Scope::load(&cli.scope)?, &host).await,
         Command::Traffic { action } => traffic_cmd(&cli.scope, &db_path, action).await,
+        Command::Tools { action } => tools_cmd(Scope::load(&cli.scope)?, action).await,
         Command::Recon { host, tools, json } => recon_cmd(Scope::load(&cli.scope)?, host, tools, json).await,
         Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates } => {
             let scope = Scope::load(&cli.scope)?;
@@ -417,6 +446,56 @@ async fn traffic_cmd(scope_path: &std::path::Path, db_path: &std::path::Path, ac
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn tools_cmd(scope: Scope, action: ToolsAction) -> Result<ExitCode> {
+    use vulnpilot_core::tools;
+    match action {
+        ToolsAction::List => {
+            println!("{:<13} {:<8} {:<10} summary", "tool", "state", "intensity");
+            for t in tools::TOOLS {
+                let state = if t.via_scan { "in-scan" } else if tools::installed(t.bin) { "ready" } else { "missing" };
+                println!("{:<13} {:<8} {:<10} {}", t.id, state, format!("{:?}", t.intensity).to_lowercase(), t.summary);
+            }
+            println!("\nactive tools (port scans, injection probes) need --active and active_ok: true on the host.");
+            Ok(ExitCode::SUCCESS)
+        }
+        ToolsAction::Run { tool, host, active, timeout, json } => {
+            let outcome = vulnpilot_core::pipeline::run_tool(vulnpilot_core::pipeline::ToolRequest {
+                scope,
+                host: host.clone(),
+                tool: tool.clone(),
+                active,
+                audit_log: paths::audit_log_path(),
+                token_path: token_path(),
+                timeout: std::time::Duration::from_secs(timeout),
+                resolver: None,
+            })
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!("$ {}", outcome.command);
+                println!("{} in {} ms{}\n", if outcome.exit_ok { "finished" } else if outcome.timed_out { "timed out" } else { "exited non-zero" }, outcome.duration_ms, outcome.note.as_deref().map(|n| format!(" — {n}")).unwrap_or_default());
+                if !outcome.findings.is_empty() {
+                    println!("findings ({}):", outcome.findings.len());
+                    for f in &outcome.findings {
+                        println!("  [{}] {} — {}", f.severity.label(), f.location(), f.title);
+                    }
+                }
+                if !outcome.facts.is_empty() {
+                    println!("\nfacts ({}):", outcome.facts.len());
+                    for fact in outcome.facts.iter().take(60) {
+                        println!("  {fact}");
+                    }
+                }
+                if outcome.findings.is_empty() && outcome.facts.is_empty() {
+                    println!("(no findings or facts)");
+                }
+            }
+            Ok(if outcome.findings.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) })
+        }
+    }
 }
 
 async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -> Result<ExitCode> {
