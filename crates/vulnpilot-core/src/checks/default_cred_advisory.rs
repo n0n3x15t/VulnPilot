@@ -141,7 +141,7 @@ mod tests {
         for (k, v) in headers {
             h.insert(reqwest::header::HeaderName::from_bytes(k.as_bytes()).unwrap(), reqwest::header::HeaderValue::from_str(v).unwrap());
         }
-        ScopedResponse { url: url::Url::parse("http://h.test/").unwrap(), status, headers: h, body: body.as_bytes().to_vec(), truncated: false }
+        ScopedResponse { url: url::Url::parse("http://h.test/").unwrap(), status, headers: h, body: body.as_bytes().to_vec(), truncated: false, peer_cert: None }
     }
 
     #[test]

@@ -122,7 +122,18 @@ pub async fn run_scan(req: ScanRequest, progress: Option<Progress>) -> Result<Sc
     let scope = req.scope.clone();
     let client = ScopedClient::new(
         req.scope.clone(),
-        ClientOptions { audit_log: Some(req.audit_log.clone()), stop: req.stop.clone(), active_enabled: req.active, system_proxy: req.system_proxy, ..Default::default() },
+        ClientOptions {
+            audit_log: Some(req.audit_log.clone()),
+            stop: req.stop.clone(),
+            active_enabled: req.active,
+            system_proxy: req.system_proxy,
+            observer: progress.clone().map(|p| -> crate::client::RequestObserver {
+                Arc::new(move |n: &crate::client::RequestNote| {
+                    p(ScanEvent::Request { method: n.method.clone(), host: n.host.clone(), path: n.path.clone(), check: n.check.clone(), outcome: n.outcome.clone() })
+                })
+            }),
+            ..Default::default()
+        },
     )?;
     let mut scanner = Scanner::new(client.clone(), req.active).with_dns(resolver.clone()).with_threat(threat.clone());
     if let Some(p) = &progress {

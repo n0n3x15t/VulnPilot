@@ -61,7 +61,23 @@ pub struct ClientOptions {
     /// Honor HTTP(S)_PROXY from the environment. Off by default.
     pub system_proxy: bool,
     pub timeout: Duration,
+    /// Called for every request attempt (sent, blocked or failed) with the same facts the audit log gets.
+    /// The desktop app uses it for the live request log on the Scan screen.
+    pub observer: Option<RequestObserver>,
 }
+
+/// One line of the audit log, as handed to an observer.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RequestNote {
+    pub method: String,
+    pub host: String,
+    pub path: String,
+    pub check: String,
+    /// Status code, or `BLOCKED:…` / `ERROR:…`.
+    pub outcome: String,
+}
+
+pub type RequestObserver = Arc<dyn Fn(&RequestNote) + Send + Sync>;
 
 impl Default for ClientOptions {
     fn default() -> Self {
@@ -72,6 +88,7 @@ impl Default for ClientOptions {
             active_enabled: false,
             system_proxy: false,
             timeout: Duration::from_secs(15),
+            observer: None,
         }
     }
 }
@@ -87,6 +104,16 @@ struct Inner {
     stop: Arc<AtomicBool>,
     max_body: usize,
     active_enabled: bool,
+    observer: Option<RequestObserver>,
+}
+
+impl Inner {
+    fn record(&self, method: &str, host: &str, path: &str, check_id: &str, outcome: &str) {
+        self.audit.record(method, host, path, check_id, outcome);
+        if let Some(o) = &self.observer {
+            o(&RequestNote { method: method.into(), host: host.into(), path: path.into(), check: check_id.into(), outcome: outcome.into() });
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -101,6 +128,8 @@ pub struct ScopedResponse {
     pub headers: HeaderMap,
     pub body: Vec<u8>,
     pub truncated: bool,
+    /// The server's TLS certificate (DER), for https responses. Read-only recon uses it; nothing else does.
+    pub peer_cert: Option<Vec<u8>>,
 }
 
 impl ScopedResponse {
@@ -129,7 +158,8 @@ impl ScopedClient {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(opts.timeout)
-            .gzip(true);
+            .gzip(true)
+            .tls_info(true);
         if !opts.system_proxy {
             b = b.no_proxy();
         }
@@ -157,6 +187,7 @@ impl ScopedClient {
                 stop: opts.stop,
                 max_body: opts.max_body_bytes,
                 active_enabled: opts.active_enabled,
+                observer: opts.observer,
             }),
         })
     }
@@ -171,7 +202,7 @@ impl ScopedClient {
 
     /// Write an audit line for a non-HTTP action (DNS lookups).
     pub fn audit(&self, method: &str, host: &str, path: &str, check_id: &str, outcome: &str) {
-        self.inner.audit.record(method, host, path, check_id, outcome);
+        self.inner.record(method, host, path, check_id, outcome);
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -264,7 +295,7 @@ impl ScopedClient {
 
             // 2. scope
             let Some(entry) = inner.scope.find(&current) else {
-                inner.audit.record(
+                inner.record(
                     method.as_str(),
                     &host_label(&current),
                     current.path(),
@@ -276,7 +307,7 @@ impl ScopedClient {
 
             // 3. method policy
             if let Err(e) = method_allowed(&method, &current, entry.active_ok, cap, inner.active_enabled) {
-                inner.audit.record(
+                inner.record(
                     method.as_str(),
                     &host_label(&current),
                     current.path(),
@@ -311,7 +342,7 @@ impl ScopedClient {
             let resp = match req.send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    inner.audit.record(
+                    inner.record(
                         method.as_str(),
                         &host_label(&current),
                         current.path(),
@@ -324,7 +355,7 @@ impl ScopedClient {
 
             let status = resp.status().as_u16();
             // 5. audit (after the outcome is known; blocked/error attempts are logged above)
-            inner.audit.record(method.as_str(), &host_label(&current), current.path(), check_id, &status.to_string());
+            inner.record(method.as_str(), &host_label(&current), current.path(), check_id, &status.to_string());
 
             let resp_headers = resp.headers().clone();
             let redirect_to = if resp.status().is_redirection() && method != Method::POST {
@@ -336,15 +367,16 @@ impl ScopedClient {
                 None
             };
 
+            let peer_cert = resp.extensions().get::<reqwest::tls::TlsInfo>().and_then(|t| t.peer_certificate()).map(|c| c.to_vec());
             let (body, truncated) = read_capped(resp, inner.max_body).await;
-            let result = ScopedResponse { url: current.clone(), status, headers: resp_headers, body, truncated };
+            let result = ScopedResponse { url: current.clone(), status, headers: resp_headers, body, truncated, peer_cert };
 
             match redirect_to {
                 Some(next) if follow && hops < MAX_REDIRECTS => {
                     // The next hop goes back through scope check, method policy, limiter and audit.
                     // An off-scope redirect is refused at the top of the loop; return the 3xx instead.
                     if inner.scope.find(&next).is_none() {
-                        inner.audit.record(
+                        inner.record(
                             method.as_str(),
                             &host_label(&next),
                             next.path(),

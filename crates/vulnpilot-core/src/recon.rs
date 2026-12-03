@@ -28,18 +28,24 @@ pub const ID: &str = "recon";
 pub enum Tool {
     Dns,
     Http,
+    Tls,
+    Headers,
+    Page,
     Files,
     Methods,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 4] = [Tool::Dns, Tool::Http, Tool::Files, Tool::Methods];
+    pub const ALL: [Tool; 7] = [Tool::Dns, Tool::Http, Tool::Tls, Tool::Headers, Tool::Page, Tool::Files, Tool::Methods];
     pub fn parse(s: &str) -> Option<Tool> {
         match s.to_ascii_lowercase().as_str() {
             "dns" => Some(Tool::Dns),
             "http" => Some(Tool::Http),
             "files" => Some(Tool::Files),
             "methods" => Some(Tool::Methods),
+            "tls" => Some(Tool::Tls),
+            "headers" => Some(Tool::Headers),
+            "page" => Some(Tool::Page),
             _ => None,
         }
     }
@@ -56,6 +62,10 @@ pub struct DnsRecon {
     pub soa: Vec<String>,
     pub spf: Option<String>,
     pub dmarc: Option<String>,
+    /// Mail transport security: MTA-STS, SMTP TLS reporting, BIMI (all TXT records under the host).
+    pub mta_sts: Option<String>,
+    pub tls_rpt: Option<String>,
+    pub bimi: Option<String>,
     pub errors: Vec<String>,
 }
 
@@ -82,6 +92,9 @@ pub struct HttpRecon {
     pub cookies: Vec<String>,
     /// Security headers that ARE present (the scan's checks report the missing ones).
     pub security_headers: Vec<String>,
+    /// CDN / WAF recognised from the headers.
+    pub edge: Vec<String>,
+    pub cookie_flags: Vec<crate::recon_extra::CookieInfo>,
     pub errors: Vec<String>,
 }
 
@@ -107,6 +120,9 @@ pub struct ReconReport {
     pub tools: Vec<Tool>,
     pub dns: Option<DnsRecon>,
     pub http: Option<HttpRecon>,
+    pub tls: Option<crate::recon_extra::TlsRecon>,
+    pub headers: Option<crate::recon_extra::HeadersRecon>,
+    pub page: Option<crate::recon_extra::PageRecon>,
     pub files: Vec<FileRecon>,
     pub methods: Option<MethodsRecon>,
     pub stopped: bool,
@@ -195,6 +211,10 @@ pub fn parse_security_txt(body: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn parse_humans(body: &str) -> Vec<String> {
+    body.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("/*")).take(8).map(|l| l.chars().filter(|c| !c.is_control()).take(160).collect()).collect()
+}
+
 pub fn parse_allow(allow: &str) -> MethodsRecon {
     let mut m = MethodsRecon::default();
     for x in allow.split(',').map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty()) {
@@ -235,13 +255,33 @@ pub async fn dns(dns: &ScopedDns, host: &str) -> DnsRecon {
         Ok(v) => r.dmarc = dmarc_of(&v),
         Err(e) => r.errors.push(format!("DMARC: {e}")),
     }
+    let first = |v: Vec<String>, prefix: &str| v.into_iter().find(|t| t.to_ascii_lowercase().starts_with(prefix)).map(|t| t.chars().take(300).collect());
+    match dns.txt(&format!("_mta-sts.{host}"), ID).await {
+        Ok(v) => r.mta_sts = first(v, "v=stsv1"),
+        Err(e) => r.errors.push(format!("MTA-STS: {e}")),
+    }
+    match dns.txt(&format!("_smtp._tls.{host}"), ID).await {
+        Ok(v) => r.tls_rpt = first(v, "v=tlsrptv1"),
+        Err(e) => r.errors.push(format!("TLS-RPT: {e}")),
+    }
+    match dns.txt(&format!("default._bimi.{host}"), ID).await {
+        Ok(v) => r.bimi = first(v, "v=bimi1"),
+        Err(e) => r.errors.push(format!("BIMI: {e}")),
+    }
     r
 }
 
 const MAX_HOPS: usize = 6;
 
 pub async fn http(client: &ScopedClient, entry: &HostEntry) -> HttpRecon {
+    fetch_home(client, entry).await.0
+}
+
+/// Walk the redirect chain to the home page. Returns the summary, the final response (for the header, page and
+/// TLS analyses: they reuse it rather than sending more requests) and the first certificate seen.
+pub async fn fetch_home(client: &ScopedClient, entry: &HostEntry) -> (HttpRecon, Option<crate::client::ScopedResponse>, Option<Vec<u8>>) {
     let mut r = HttpRecon::default();
+    let mut cert: Option<Vec<u8>> = None;
     let mut url = entry.base_url();
     for _ in 0..MAX_HOPS {
         let resp = match client.send_no_follow(Method::GET, &url, ID, &[], None, None).await {
@@ -253,13 +293,16 @@ pub async fn http(client: &ScopedClient, entry: &HostEntry) -> HttpRecon {
                 } else {
                     r.errors.push(format!("GET {url}: {msg}"));
                 }
-                return r;
+                return (r, None, cert);
             }
         };
+        if cert.is_none() {
+            cert = resp.peer_cert.clone();
+        }
         let location = resp.header("location").map(|l| l.chars().take(300).collect::<String>());
         r.chain.push(Hop { url: url.to_string(), status: resp.status, location: location.clone(), note: None });
         if (300..400).contains(&resp.status) {
-            let Some(next) = location.as_deref().and_then(|l| url.join(l).ok()) else { return r };
+            let Some(next) = location.as_deref().and_then(|l| url.join(l).ok()) else { return (r, None, cert) };
             url = next;
             continue;
         }
@@ -271,17 +314,23 @@ pub async fn http(client: &ScopedClient, entry: &HostEntry) -> HttpRecon {
         let names: Vec<String> = resp.headers.keys().map(|k| k.as_str().to_string()).collect();
         r.security_headers = present_security_headers(&names);
         r.cookies = cookie_names(&resp.header_all("set-cookie"));
+        r.cookie_flags = crate::recon_extra::parse_cookies(&resp.header_all("set-cookie"));
+        r.edge = crate::recon_extra::detect_edge(&header_pairs(&resp));
         let body = resp.text();
         r.title = page_title(&body);
         let mut tech: Vec<String> = from_headers(r.server.as_deref(), r.powered_by.as_deref()).into_iter().chain(from_html(&body)).map(|c| format!("{} {} ({})", c.name, c.version, c.source)).collect();
         tech.dedup();
         r.technologies = tech;
-        return r;
+        return (r, Some(resp), cert);
     }
     if let Some(last) = r.chain.last_mut() {
         last.note = Some(format!("stopped after {MAX_HOPS} hops"));
     }
-    r
+    (r, None, cert)
+}
+
+fn header_pairs(resp: &crate::client::ScopedResponse) -> Vec<(String, String)> {
+    resp.headers.iter().filter_map(|(k, v)| Some((k.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_string()))).collect()
 }
 
 pub async fn files(client: &ScopedClient, entry: &HostEntry) -> Vec<FileRecon> {
@@ -290,6 +339,8 @@ pub async fn files(client: &ScopedClient, entry: &HostEntry) -> Vec<FileRecon> {
         ("/robots.txt", parse_robots as fn(&str) -> Vec<String>),
         ("/sitemap.xml", parse_sitemap),
         ("/.well-known/security.txt", parse_security_txt),
+        ("/humans.txt", parse_humans),
+        ("/.well-known/openid-configuration", crate::recon_extra::parse_openid),
     ] {
         let url = entry.base_url().join(path).expect("static path");
         let f = match client.get(&url, ID).await {
@@ -324,14 +375,33 @@ pub async fn methods(client: &ScopedClient, entry: &HostEntry) -> MethodsRecon {
 /// Run the chosen tools against one in-scope host. `dns` is `None` when no resolver is available.
 pub async fn run(client: &ScopedClient, dns_client: Option<&ScopedDns>, entry: &HostEntry, tools: &[Tool]) -> ReconReport {
     let want = |t: Tool| tools.contains(&t);
-    let mut rep = ReconReport { host: entry.host.clone(), tools: tools.to_vec(), dns: None, http: None, files: vec![], methods: None, stopped: false };
+    let mut rep = ReconReport { host: entry.host.clone(), tools: tools.to_vec(), dns: None, http: None, tls: None, headers: None, page: None, files: vec![], methods: None, stopped: false };
     if want(Tool::Dns) {
         if let Some(d) = dns_client {
             rep.dns = Some(dns(d, entry.hostname()).await);
         }
     }
-    if want(Tool::Http) && !client.is_stopped() {
-        rep.http = Some(http(client, entry).await);
+    // one walk to the home page serves the http, tls, headers and page tools
+    if (want(Tool::Http) || want(Tool::Tls) || want(Tool::Headers) || want(Tool::Page)) && !client.is_stopped() {
+        let (summary, home, cert) = fetch_home(client, entry).await;
+        if want(Tool::Tls) {
+            rep.tls = Some(match (&cert, entry.scheme) {
+                (Some(der), _) => crate::recon_extra::parse_cert(der, entry.hostname(), time::OffsetDateTime::now_utc()),
+                (None, crate::scope::Scheme::Http) => crate::recon_extra::TlsRecon { errors: vec!["this site is scanned over plain http, so there is no certificate to read".into()], ..Default::default() },
+                (None, _) => crate::recon_extra::TlsRecon { errors: vec!["no certificate was received (the site did not answer)".into()], ..Default::default() },
+            });
+        }
+        if let Some(resp) = &home {
+            if want(Tool::Headers) {
+                rep.headers = Some(crate::recon_extra::analyse_headers(&header_pairs(resp), resp.url.scheme() == "https"));
+            }
+            if want(Tool::Page) {
+                rep.page = Some(crate::recon_extra::analyse_page(&resp.text(), &resp.url));
+            }
+        }
+        if want(Tool::Http) {
+            rep.http = Some(summary);
+        }
     }
     if want(Tool::Files) && !client.is_stopped() {
         rep.files = files(client, entry).await;
@@ -380,6 +450,30 @@ pub fn to_text(r: &ReconReport) -> String {
         list(&mut o, "cookies", &h.cookies);
         list(&mut o, "sec hdrs", &h.security_headers);
         list(&mut o, "errors", &h.errors);
+    }
+    if let Some(t) = &r.tls {
+        o.push_str("TLS\n");
+        if t.errors.is_empty() {
+            o.push_str(&format!("  subject    {}\n  issuer     {}\n  valid      {} .. {} ({} days left)\n  key        {} · {}\n", clean(&t.subject), clean(&t.issuer), t.not_before, t.not_after, t.days_left, clean(&t.key), clean(&t.signature)));
+            list(&mut o, "names", &t.sans);
+            list(&mut o, "warnings", &t.warnings);
+        } else {
+            list(&mut o, "errors", &t.errors);
+        }
+    }
+    if let Some(h) = &r.headers {
+        o.push_str(&format!("HEADERS (grade {})\n", h.grade));
+        for c in &h.checks {
+            o.push_str(&format!("  {:<8} {:<30} {}\n", c.status, c.name, clean(&c.note)));
+        }
+    }
+    if let Some(p) = &r.page {
+        o.push_str(&format!("PAGE\n  forms      {}\n  scripts    {} external file(s), {} inline\n  links      {} internal\n", p.forms.len(), p.scripts.len(), p.inline_scripts, p.internal_links));
+        for f in &p.forms {
+            o.push_str(&format!("    form {} {} ({} inputs{}{})\n", f.method, clean(&f.action), f.inputs, if f.password { ", password" } else { "" }, if f.file_upload { ", file upload" } else { "" }));
+        }
+        list(&mut o, "3rd-party", &p.external_hosts);
+        list(&mut o, "notes", &p.notes);
     }
     for f in &r.files {
         o.push_str(&format!("{} {}{}\n", clean(&f.path), if f.found { "found" } else { "not found" }, f.status.map(|s| format!(" ({s})")).unwrap_or_default()));
@@ -456,9 +550,12 @@ mod tests {
 
     #[test]
     fn report_json_keeps_the_field_names_the_front_end_expects() {
-        let r = ReconReport { host: "a".into(), tools: Tool::ALL.to_vec(), dns: Some(DnsRecon::default()), http: Some(HttpRecon::default()), files: vec![FileRecon { path: "/x".into(), found: false, status: None, summary: vec![] }], methods: Some(MethodsRecon::default()), stopped: false };
+        let r = ReconReport { host: "a".into(), tools: Tool::ALL.to_vec(), dns: Some(DnsRecon::default()), http: Some(HttpRecon::default()), tls: Some(Default::default()), headers: Some(Default::default()), page: Some(Default::default()), files: vec![FileRecon { path: "/x".into(), found: false, status: None, summary: vec![] }], methods: Some(MethodsRecon::default()), stopped: false };
         let v = serde_json::to_value(&r).unwrap();
-        assert_eq!(v["tools"], serde_json::json!(["dns", "http", "files", "methods"]));
+        assert_eq!(v["tools"], serde_json::json!(["dns", "http", "tls", "headers", "page", "files", "methods"]));
+        for k in ["tls", "headers", "page"] { assert!(v.get(k).is_some(), "{k}"); }
+        for k in ["mta_sts", "tls_rpt", "bimi"] { assert!(v["dns"].get(k).is_some(), "dns.{k}"); }
+        for k in ["edge", "cookie_flags"] { assert!(v["http"].get(k).is_some(), "http.{k}"); }
         for k in ["addresses", "cname", "ns", "mx", "txt", "caa", "soa", "spf", "dmarc", "errors"] { assert!(v["dns"].get(k).is_some(), "dns.{k}"); }
         for k in ["chain", "final_url", "status", "title", "server", "powered_by", "content_type", "technologies", "cookies", "security_headers", "errors"] { assert!(v["http"].get(k).is_some(), "http.{k}"); }
         for k in ["allow", "risky", "errors"] { assert!(v["methods"].get(k).is_some(), "methods.{k}"); }
@@ -472,6 +569,9 @@ mod tests {
             tools: vec![Tool::Http],
             dns: None,
             http: Some(HttpRecon { title: Some("hello\x1b[2J\x1b[31mevil\r".into()), ..Default::default() }),
+            tls: None,
+            headers: None,
+            page: None,
             files: vec![],
             methods: None,
             stopped: false,

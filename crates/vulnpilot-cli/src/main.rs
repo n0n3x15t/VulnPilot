@@ -125,7 +125,7 @@ enum Command {
     /// robots/sitemap/security.txt, advertised methods. Same scope, ownership, rate limit and audit log as a scan.
     Recon {
         host: String,
-        /// Comma-separated subset of: dns,http,files,methods (default: all).
+        /// Comma-separated subset of: dns,http,tls,headers,page,files,methods (default: all).
         #[arg(long, value_delimiter = ',')]
         tools: Vec<String>,
         /// Print JSON instead of text.
@@ -355,7 +355,7 @@ async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -
     let tools: Vec<Tool> = if tools.is_empty() {
         Tool::ALL.to_vec()
     } else {
-        tools.iter().map(|t| Tool::parse(t).with_context(|| format!("unknown recon tool `{t}` (use dns, http, files, methods)"))).collect::<Result<_>>()?
+        tools.iter().map(|t| Tool::parse(t).with_context(|| format!("unknown recon tool `{t}` (use dns, http, tls, headers, page, files, methods)"))).collect::<Result<_>>()?
     };
     let stop = new_stop_flag();
     {

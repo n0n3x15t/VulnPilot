@@ -28,6 +28,8 @@ pub enum ScanEvent {
     NucleiSkipped { reason: String },
     Saved { scan_id: i64 },
     Finished { findings: usize, critical: usize, high: usize, stopped: bool },
+    /// One request attempt (the same facts as its audit-log line).
+    Request { method: String, host: String, path: String, check: String, outcome: String },
 }
 
 pub type Progress = Arc<dyn Fn(ScanEvent) + Send + Sync>;

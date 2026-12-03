@@ -57,16 +57,25 @@ async fn recon_reports_dns_http_files_and_methods_with_only_read_requests() {
     assert_eq!(d.spf.as_deref(), Some("v=spf1 -all"));
     assert!(d.dmarc.unwrap().contains("p=reject"));
 
+    // the deeper tools reuse the one home-page response: graded headers, a page map, and (http) no certificate
+    let hd = r.headers.expect("headers");
+    assert!(!hd.grade.is_empty() && hd.checks.iter().any(|c| c.name == "content-security-policy"));
+    let pg = r.page.expect("page");
+    assert!(pg.internal_links + pg.scripts.len() + pg.forms.len() > 0 || pg.external_hosts.is_empty());
+    let tls = r.tls.expect("tls");
+    assert!(tls.errors.iter().any(|e| e.contains("plain http")), "{:?}", tls.errors);
     let h = r.http.expect("http");
     assert_eq!(h.status, Some(200));
     assert!(h.chain.len() == 1 && h.final_url.is_some());
-    assert_eq!(r.files.len(), 3);
+    assert_eq!(r.files.len(), 5, "robots, sitemap, security.txt, humans.txt, openid-configuration");
     assert!(r.methods.is_some());
 
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(text.contains("DNS-MX") && text.contains("recon"));
     assert!(!text.contains(" POST ") && !text.contains(" PUT ") && !text.contains(" DELETE "), "recon is read-only:\n{text}");
     assert!(srv.posts().is_empty());
+    let home_gets = text.lines().filter(|l| l.contains(" GET ") && l.contains(" / ") && l.contains("recon")).count();
+    assert_eq!(home_gets, 1, "http, tls, headers and page share one request for the home page:\n{text}");
 }
 
 #[tokio::test]

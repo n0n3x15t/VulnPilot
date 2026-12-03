@@ -203,6 +203,8 @@ pub struct FindingRow {
     pub score: f32,
     pub kev: bool,
     pub cve: Option<String>,
+    /// Probability of exploitation in the next 30 days (FIRST EPSS), when known.
+    pub epss: Option<f32>,
     pub tier: &'static str,
     pub first_seen: String,
     pub age_days: i64,
@@ -221,6 +223,7 @@ fn row(f: &Finding, now: OffsetDateTime) -> FindingRow {
         score: f.score,
         kev: f.kev,
         cve: f.cve.clone(),
+        epss: f.epss,
         tier: if f.tier == Tier::Active { "active" } else { "passive" },
         first_seen: rfc(f.first_seen),
         age_days: (now - f.first_seen).whole_days().max(0),
@@ -241,6 +244,10 @@ pub struct FindingDetail {
     pub note: String,
     pub snippet: Option<String>,
     pub remediation: String,
+    /// How the score was built: severity base × (exposure × data sensitivity) × exploit likelihood.
+    pub score_base: f32,
+    pub score_context: f32,
+    pub score_exploit: f32,
     /// The latest scan that covered this host, for "open the HTML report".
     pub report_scan_id: Option<i64>,
 }
@@ -256,6 +263,12 @@ pub fn finding_detail(store: &Store, key: &str) -> Result<Option<FindingDetail>>
         note: f.evidence.note.clone(),
         snippet: f.evidence.snippet.clone(),
         remediation: f.remediation.clone(),
+        score_base: scoring::base(f.severity),
+        score_exploit: scoring::exploit_factor(f.kev, f.epss),
+        score_context: {
+            let d = scoring::base(f.severity) * scoring::exploit_factor(f.kev, f.epss);
+            if d > 0.0 { ((f.score / d) * 100.0).round() / 100.0 } else { 1.0 }
+        },
         report_scan_id,
     }))
 }
@@ -621,6 +634,8 @@ pub struct HistoryRow {
     pub resolved: usize,
     pub escalated: usize,
     pub unreachable: usize,
+    /// Earlier findings whose check did not complete in this run (so they were not counted as fixed).
+    pub unverified: usize,
 }
 
 pub fn history(store: &Store, limit: usize) -> Result<Vec<HistoryRow>> {
@@ -640,6 +655,7 @@ pub fn history(store: &Store, limit: usize) -> Result<Vec<HistoryRow>> {
                 resolved: d.resolved_findings().len(),
                 escalated: d.escalations().len(),
                 unreachable: s.unreachable,
+                unverified: d.hosts.iter().map(|h| h.unverified.len()).sum(),
             })
         })
         .collect()
@@ -847,6 +863,7 @@ mod tests {
         let key = findings(&s).unwrap().into_iter().find(|r| r.check_id == "env").unwrap().key;
         let d = finding_detail(&s, &key).unwrap().unwrap();
         assert_eq!(d.remediation, "fix it");
+        assert!((d.score_base * d.score_context * d.score_exploit - d.row.score).abs() < 0.05, "score parts multiply back to the score: {} {} {} vs {}", d.score_base, d.score_context, d.score_exploit, d.row.score);
         assert_eq!(d.snippet.as_deref(), Some("snippet"));
         assert!(d.report_scan_id.is_some());
         assert!(finding_detail(&s, "no|such|key").unwrap().is_none());
