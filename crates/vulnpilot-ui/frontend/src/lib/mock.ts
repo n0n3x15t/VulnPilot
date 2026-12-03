@@ -269,3 +269,60 @@ export function mockTorSet(enabled: boolean, mode: 'embedded' | 'external', sock
   }, 400);
   return mockTorStatus();
 }
+
+// ---- Traffic (browser stand-in: a fake capture that records a scripted browsing session) ----
+import type { TrafficEntry, TrafficEntrySummary, TrafficSettings, TrafficStatus, Sev } from './types';
+
+const trafficState = {
+  ca: false, trusted: false, running: false, settings: { port: 9091, retention_days: 7, keep_body_kb: 1024 } as TrafficSettings,
+  entries: [] as TrafficEntry[], passed: 0, others: new Set<string>(), timer: 0 as number | undefined, step: 0,
+};
+const SCRIPT: Omit<TrafficEntry, 'id' | 'at'>[] = [
+  { method: 'GET', scheme: 'https', host: 'app.example.com', port: 443, path: '/dashboard', status: 200, kind: 'html', duration_ms: 142, req_headers: [['host', 'app.example.com'], ['cookie', '_app_session=[redacted]'], ['user-agent', 'Mozilla/5.0']], req_body: null, resp_headers: [['content-type', 'text/html'], ['server', 'nginx/1.18.0'], ['cache-control', 'max-age=60']], resp_body: '<html><title>Dashboard</title>…</html>', resp_size: 38912, body_note: null,
+    issues: [{ check: 'traffic-headers', severity: 'low', title: 'Pages are missing security headers', detail: 'content-security-policy (missing), x-frame-options (missing)', fix: 'Send these headers on every HTML response.', per_site: true }, { check: 'traffic-cache', severity: 'low', title: 'Logged-in responses can be stored by shared caches', detail: 'e.g. /dashboard has Cache-Control: max-age=60', fix: 'Send Cache-Control: no-store (or private).', per_site: true }] },
+  { method: 'GET', scheme: 'https', host: 'app.example.com', port: 443, path: '/api/me', status: 200, kind: 'json', duration_ms: 64, req_headers: [['authorization', 'Bearer [redacted]']], req_body: null, resp_headers: [['content-type', 'application/json']], resp_body: '{"id":17,"email":"ada@example.com","role":"admin"}', resp_size: 1200, body_note: null,
+    issues: [{ check: 'traffic-nosniff', severity: 'low', title: 'API responses without X-Content-Type-Options: nosniff', detail: 'e.g. /api/me', fix: 'Send X-Content-Type-Options: nosniff on every response.', per_site: true }] },
+  { method: 'GET', scheme: 'https', host: 'app.example.com', port: 443, path: '/api/reports/export?format=csv', status: 500, kind: 'json', duration_ms: 880, req_headers: [['cookie', '_app_session=[redacted]']], req_body: null, resp_headers: [['content-type', 'application/json'], ['x-runtime', '0.871204']],
+    resp_body: '{\n  "error": "Internal Server Error",\n  "exception": "PG::ConnectionBad",\n  "database_url": "postgres://app:[redacted]@10.0.4.12/prod",\n  "trace": ["app/services/report_export.rb:41:in `fetch_rows\'"],\n  "aws_secret_access_key": "[redacted]"\n}', resp_size: 3100, body_note: null,
+    issues: [{ check: 'traffic-errors', severity: 'high', title: 'Error details in a response', detail: 'HTTP 500: Database error text, Ruby stack trace.', fix: 'Return a generic error to clients and log the details on the server only.', per_site: false }, { check: 'traffic-secrets', severity: 'critical', title: 'Secrets in a response', detail: 'credentials embedded in a connection URL present (values not stored).', fix: 'Remove them from the response and rotate every exposed credential.', per_site: false }] },
+  { method: 'POST', scheme: 'https', host: 'app.example.com', port: 443, path: '/api/events', status: 201, kind: 'json', duration_ms: 41, req_headers: [['content-type', 'application/json']], req_body: '{"event":"view","page":"/dashboard"}', resp_headers: [['content-type', 'application/json']], resp_body: '{"ok":true}', resp_size: 86, body_note: null, issues: [] },
+  { method: 'GET', scheme: 'https', host: 'app.example.com', port: 443, path: '/static/app.4f1c.js.map', status: 200, kind: 'json', duration_ms: 96, req_headers: [], req_body: null, resp_headers: [['content-type', 'application/json']], resp_body: null, resp_size: 1900000, body_note: 'body not kept: larger than 1024 KB',
+    issues: [{ check: 'traffic-sourcemap', severity: 'low', title: 'Source map served', detail: 'Original source code can be rebuilt from it.', fix: 'Do not deploy .map files.', per_site: false }] },
+  { method: 'PUT', scheme: 'https', host: 'app.example.com', port: 443, path: '/api/projects/17', status: 200, kind: 'json', duration_ms: 120, req_headers: [['content-type', 'application/json']], req_body: '{"name":"Q4 launch","password":"[redacted]"}', resp_headers: [['content-type', 'application/json']], resp_body: '{"id":17}', resp_size: 640, body_note: null, issues: [] },
+  { method: 'GET', scheme: 'https', host: 'example.com', port: 443, path: '/account', status: 200, kind: 'html', duration_ms: 170, req_headers: [['cookie', 'sid=[redacted]']], req_body: null, resp_headers: [['content-type', 'text/html'], ['set-cookie', 'sid=[redacted]; Path=/']], resp_body: '<html><form method="post" action="/account/settings">…</form><script>alert("not executed")</script></html>', resp_size: 22000, body_note: null,
+    issues: [{ check: 'traffic-cookies', severity: 'medium', title: "Cookie 'sid' without Secure, HttpOnly, SameSite", detail: 'Set by GET /account.', fix: 'Set Secure, HttpOnly and SameSite=Lax or Strict.', per_site: true }] },
+  { method: 'GET', scheme: 'https', host: 'app.example.com', port: 443, path: '/api/debug/config', status: 200, kind: 'json', duration_ms: 58, req_headers: [], req_body: null, resp_headers: [['content-type', 'application/json']], resp_body: '{"env":"production","SECRET_KEY":"[redacted, len 40]"}', resp_size: 4000, body_note: null,
+    issues: [{ check: 'traffic-secrets', severity: 'critical', title: 'Secrets in a response', detail: 'SECRET_KEY present (len 40) (values not stored).', fix: 'Remove them from the response and rotate every exposed credential.', per_site: false }] },
+];
+const sevOrder: Sev[] = ['critical', 'high', 'medium', 'low', 'info'];
+const summ = (e: TrafficEntry): TrafficEntrySummary => ({ id: e.id, at: e.at, method: e.method, status: e.status, host: e.host, site: e.port === 443 || e.port === 80 ? e.host : `${e.host}:${e.port}`, path: e.path, kind: e.kind, size: e.resp_size, duration_ms: e.duration_ms, worst: sevOrder.find((s) => e.issues.some((i) => i.severity === s)) ?? null, issues: e.issues.length });
+const tStatus = (): TrafficStatus => ({
+  running: trafficState.running, address: trafficState.running ? `127.0.0.1:${trafficState.settings.port}` : null,
+  ca: { exists: trafficState.ca, common_name: trafficState.ca ? 'VulnPilot Local CA 7f3a9c1e' : null, fingerprint: trafficState.ca ? '3F:9C:2E:1A:77:B0:4C:1E:9F:2A:1D:5E:8A:6B:4C:00' : null, created: trafficState.ca ? iso(0) : null, names: trafficState.ca ? TARGETS.map((t) => t.host) : [], missing_names: [], trusted: trafficState.ca ? trafficState.trusted : null, path: '~/.config/vulnpilot/traffic/vulnpilot-ca.pem' },
+  counters: { recorded: trafficState.entries.length, passed_through: trafficState.passed, other_sites: trafficState.others.size, not_covered: [], errors: 0, issues: trafficState.entries.reduce((a, e) => a + e.issues.length, 0) },
+  settings: { ...trafficState.settings }, platform_can_trust: true,
+});
+export const traffic = {
+  status: tStatus,
+  createCa: () => { trafficState.ca = true; trafficState.trusted = false; return tStatus(); },
+  trust: () => { if (!trafficState.ca) throw new Error('create the certificate first'); trafficState.trusted = true; return tStatus(); },
+  removeAll: () => { traffic.stop(); trafficState.ca = false; trafficState.trusted = false; trafficState.entries = []; trafficState.passed = 0; trafficState.others.clear(); return tStatus(); },
+  start: () => {
+    if (!trafficState.ca) throw new Error('create and trust the VulnPilot certificate first (Setup)');
+    trafficState.running = true;
+    trafficState.timer = window.setInterval(() => {
+      const base = SCRIPT[trafficState.step % SCRIPT.length];
+      trafficState.step += 1;
+      trafficState.entries.push({ ...base, id: trafficState.entries.length + 1, at: new Date().toISOString() });
+      trafficState.passed += 3; trafficState.others.add(['fonts.gstatic.test', 'www.google-analytics.test', 'cdn.jsdelivr.test'][trafficState.step % 3]);
+    }, 350);
+    return `127.0.0.1:${trafficState.settings.port}`;
+  },
+  stop: () => { clearInterval(trafficState.timer); const was = trafficState.running; trafficState.running = false; return was && trafficState.entries.length ? { scan_id: 44, sites: 2, new: 6, resolved: 0, open: 7 } : null; },
+  save: () => (trafficState.entries.length ? { scan_id: 44, sites: 2, new: 6, resolved: 0, open: 7 } : null),
+  list: (after: number) => trafficState.entries.filter((e) => e.id > after).map(summ),
+  entry: (id: number) => trafficState.entries.find((e) => e.id === id) ?? null,
+  replay: (id: number): [number, number] => { const e = trafficState.entries.find((x) => x.id === id); if (!e) throw new Error('no such request'); if (e.method !== 'GET') throw new Error(`only GET requests can be replayed; ${e.method} requests are view-only`); return [e.status, e.resp_size]; },
+  clear: () => { trafficState.entries = []; },
+  setSettings: (s: TrafficSettings) => { if (s.port < 1024) throw new Error('pick a port from 1024 up'); trafficState.settings = { ...s }; return { ...s }; },
+};

@@ -379,6 +379,40 @@ even when the target is directly reachable, and a blocked state refuses scan, fe
 - Tor's own connections to the Tor network (guards/relays) are, of course, direct: that is how Tor works. If Tor is
   blocked on your network, use bridges via your own Tor (`--tor-socks`).
 
+## Traffic (read-only capture of your own browsing)
+
+Watch your own browser traffic to your in-scope websites, including pages behind your login, and find issues in
+real responses. It is a read-only local proxy: it **never edits, holds, rewrites or blocks** a request or response.
+
+```bash
+vulnpilot-cli traffic setup --trust     # create the private CA (and on macOS, trust it in your login keychain)
+vulnpilot-cli traffic run --port 9091   # capture; Ctrl+C stops and saves issues to Findings
+vulnpilot-cli traffic remove            # untrust and delete the CA and all captures
+```
+
+Point a separate browser profile (or Firefox) at `127.0.0.1:9091` for HTTP and HTTPS. The proxy also serves its CA
+at `http://<proxy>/vulnpilot-ca.pem`.
+
+- **Only your scope is decrypted.** The CA is created on your machine and is *name-constrained* to the names in
+  `scope.yaml`, so even if it leaked it could not be used for other sites. Leaf certificates are only minted for
+  in-scope hosts; every other HTTPS connection is a blind tunnel (counted, never decrypted or recorded).
+- **Listens on loopback only** and refuses non-loopback peers.
+- **Secrets are redacted before anything is stored**: cookie values, `Authorization` credentials, secret-looking JSON
+  keys and form fields. Captures go to `captures.db` and are deleted after the retention period (default 7 days);
+  bodies over the size limit (default 1 MB) are not kept.
+- **Passive analysis only**: verbose errors and stack traces, leaked secrets, insecure cookie flags, permissive CORS,
+  missing security headers, mixed content, login forms over HTTP, cacheable authenticated responses, source maps
+  and version banners. Issues are saved to Findings as a `traffic` run per website. A traffic finding is resolved only
+  when the same page is seen again without the issue; a normal scan does not resolve it.
+- **Replay is GET only**, through the same scoped, rate-limited, audit-logged client as scans. Requests the proxy
+  relays are written to the audit log too.
+- **Tor mode** applies: upstream connections go through Tor, and nothing is sent if Tor is not connected.
+- Not supported: WebSockets to in-scope sites (refused with 501, so pause capture to use them), HTTP/2 to the
+  browser (HTTP/1.1 is used), editing, breakpoints, and capturing other apps or the whole system.
+- The CA private key is a `0600` file in `<config>/traffic/`, not in the Keychain. macOS trust is done with
+  `security add-trusted-cert`; check your browser honours the name constraints before relying on it.
+- If `NO_PROXY` includes `localhost`, tools like curl will bypass the proxy for local test sites.
+
 ## Desktop app
 
 A Tauri v2 app (Rust shell + Svelte/Vite/TypeScript front end) in the "Mission Control" design: a sidebar and
@@ -394,8 +428,9 @@ full-window panes, dense tables, and a detail panel on the right.
 | KEV feed | 6 | CISA known-exploited vulnerabilities; the ones affecting you on top |
 | History | 7 | every run, a per-severity chart, and what changed (new, fixed, worse, not re-checked) |
 | Recon | 8 | the seven recon tools above, per website |
+| Traffic | 9 | read-only capture of your own browsing of in-scope sites: live requests, issues, save to Findings |
 
-Keys: `1`-`8` screens · `/` search findings · `s` scan · `n` add a site · `t` theme · `o` Tor mode · `⌘K`/`Ctrl+K`
+Keys: `1`-`9` screens · `/` search findings · `s` scan · `n` add a site · `t` theme · `o` Tor mode · `⌘K`/`Ctrl+K`
 command palette (jump to any screen or website, or run an action).
 
 Themes (press `t`): Graphite (default), Midnight, Forest, and Paper (light). The window frame follows the theme.
@@ -411,7 +446,7 @@ Develop in a browser with sample data (no Rust needed):
 cd crates/vulnpilot-ui/frontend && npm install && npm run dev      # http://localhost:5173
 npm run check && npm test                                          # svelte-check + vitest
 npm run build && npx vite preview --port 4173 &                    # then, with Playwright installed:
-node e2e/ui.e2e.cjs                                                # 20 browser checks
+node e2e/ui.e2e.cjs                                                # 21 browser checks
 ```
 
 Run or build the real app on your Mac (needs Xcode Command Line Tools: `xcode-select --install`):

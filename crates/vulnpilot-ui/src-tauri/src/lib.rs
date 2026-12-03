@@ -233,6 +233,78 @@ async fn run_recon(host: String, tools: Vec<String>) -> Res<vulnpilot_core::reco
     .map_err(e)
 }
 
+// ---- Traffic (read-only capture of your own browsing of in-scope sites) ------------------------------------
+
+use vulnpilot_core::traffic::manager::{TrafficManager, TrafficSettings, TrafficStatus};
+
+#[tauri::command]
+fn traffic_status(m: State<'_, TrafficManager>) -> TrafficStatus {
+    m.status(load_scope().1.as_ref())
+}
+
+#[tauri::command]
+fn traffic_create_ca(m: State<'_, TrafficManager>) -> Res<TrafficStatus> {
+    let sc = scope()?;
+    m.create_ca(&sc).map_err(e)?;
+    Ok(m.status(Some(&sc)))
+}
+
+#[tauri::command]
+async fn traffic_trust_ca(m: State<'_, TrafficManager>) -> Res<TrafficStatus> {
+    m.trust_ca().map_err(e)?;
+    Ok(m.status(load_scope().1.as_ref()))
+}
+
+#[tauri::command]
+fn traffic_remove_all(m: State<'_, TrafficManager>) -> Res<TrafficStatus> {
+    m.remove_all().map_err(e)?;
+    Ok(m.status(load_scope().1.as_ref()))
+}
+
+#[tauri::command]
+async fn traffic_start(m: State<'_, TrafficManager>) -> Res<String> {
+    let sc = scope()?;
+    m.start(&sc, None).await.map_err(e)
+}
+
+#[tauri::command]
+fn traffic_stop(m: State<'_, TrafficManager>) -> Res<Option<vulnpilot_core::traffic::session::Saved>> {
+    let sc = scope()?;
+    m.stop(&sc).map_err(e)
+}
+
+#[tauri::command]
+fn traffic_save(m: State<'_, TrafficManager>) -> Res<Option<vulnpilot_core::traffic::session::Saved>> {
+    let sc = scope()?;
+    m.save_findings(&sc).map_err(e)
+}
+
+#[tauri::command]
+fn traffic_list(m: State<'_, TrafficManager>, after: u64, limit: usize) -> Vec<vulnpilot_core::traffic::EntrySummary> {
+    m.list(after, limit.min(5000))
+}
+
+#[tauri::command]
+fn traffic_entry(m: State<'_, TrafficManager>, id: u64) -> Option<vulnpilot_core::traffic::Entry> {
+    m.get(id)
+}
+
+#[tauri::command]
+async fn traffic_replay(m: State<'_, TrafficManager>, id: u64) -> Res<(u16, usize)> {
+    let sc = scope()?;
+    m.replay(&sc, id).await.map_err(e)
+}
+
+#[tauri::command]
+fn traffic_clear(m: State<'_, TrafficManager>) -> Res<()> {
+    m.clear().map_err(e)
+}
+
+#[tauri::command]
+fn traffic_set_settings(m: State<'_, TrafficManager>, settings: TrafficSettings) -> Res<TrafficSettings> {
+    m.set_settings(settings).map_err(e)
+}
+
 // ---- Tor mode -----------------------------------------------------------------------------------------------
 
 #[tauri::command]
@@ -272,6 +344,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(Running::default())
         .manage(vulnpilot_core::tor::TorManager::new())
+        .manage(TrafficManager::new(&paths::config_dir(), &paths::db_path(), &paths::audit_log_path()).expect("cannot open the Traffic capture store"))
         .setup(|app| {
             // restore Tor mode as the user left it; traffic is blocked until it is connected
             let s = ui_api::tor_settings();
@@ -304,6 +377,18 @@ pub fn run() {
             run_recon,
             get_ownership_info,
             tor_status,
+            traffic_status,
+            traffic_create_ca,
+            traffic_trust_ca,
+            traffic_remove_all,
+            traffic_start,
+            traffic_stop,
+            traffic_save,
+            traffic_list,
+            traffic_entry,
+            traffic_replay,
+            traffic_clear,
+            traffic_set_settings,
             tor_set,
             get_tor_settings,
             check_ownership_cmd,

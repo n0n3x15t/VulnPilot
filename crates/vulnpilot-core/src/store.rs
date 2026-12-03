@@ -364,6 +364,11 @@ impl Store {
         Ok(out)
     }
 
+    /// What is open on one host right now, by check.
+    pub fn current_for_host(&self, host: &str) -> Result<crate::diff::Baseline> {
+        baseline_for(&self.conn, host, i64::MAX)
+    }
+
     /// Hosts the database knows about, with their last scan.
     pub fn hosts(&self) -> Result<Vec<HostRow>> {
         let mut st = self.conn.prepare("SELECT host, last_scan_id, last_scan_at, COALESCE(last_reachable, 0) FROM hosts ORDER BY host")?;

@@ -50,6 +50,14 @@ impl TorRoute {
             Err(_) => "socks5h://?".into(),
         }
     }
+    /// The SOCKS endpoint and credentials, for code that opens raw TCP streams through Tor (the Traffic proxy).
+    pub fn socks_endpoint(&self) -> Option<(SocketAddr, Option<(String, String)>)> {
+        let u = url::Url::parse(&self.url).ok()?;
+        let addr: SocketAddr = format!("{}:{}", u.host_str()?, u.port()?).parse().ok()?;
+        let creds = (!u.username().is_empty()).then(|| (u.username().to_string(), u.password().unwrap_or("").to_string()));
+        Some((addr, creds))
+    }
+
     fn proxy(&self) -> Result<reqwest::Proxy> {
         reqwest::Proxy::all(&self.url).context("invalid Tor proxy address")
     }

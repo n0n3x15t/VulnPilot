@@ -336,7 +336,7 @@ pub fn overview(store: &Store) -> Result<Overview> {
     // trend: host scans only (audits are a different population and would zig-zag the line)
     let mut trend: Vec<TrendPoint> = scans
         .iter()
-        .filter(|s| s.mode != "audit")
+        .filter(|s| s.mode != "audit" && s.mode != "traffic")
         .take(12)
         .map(|s| {
             let c = SeverityCounts::from_map(&s.counts);
@@ -344,7 +344,7 @@ pub fn overview(store: &Store) -> Result<Overview> {
         })
         .collect();
     trend.reverse();
-    let last_scan = match scans.iter().find(|s| s.mode != "audit") {
+    let last_scan = match scans.iter().find(|s| s.mode != "audit" && s.mode != "traffic") {
         Some(s) => Some(brief(store, s)?),
         None => None,
     };

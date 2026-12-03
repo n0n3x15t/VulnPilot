@@ -15,6 +15,7 @@
   import Kev from './screens/Kev.svelte';
   import History from './screens/History.svelte';
   import Recon from './screens/Recon.svelte';
+  import Traffic from './screens/Traffic.svelte';
 
   let badges = $state<Partial<Record<Tab, string>>>({});
   let scopeLine = $state('');
@@ -73,7 +74,8 @@
     {:else if app.tab === 'packages'}<Packages />
     {:else if app.tab === 'kev'}<Kev />
     {:else if app.tab === 'history'}<History />
-    {:else}<Recon />{/if}
+    {:else if app.tab === 'recon'}<Recon />
+    {:else}<Traffic />{/if}
   </main>
 </div>
 

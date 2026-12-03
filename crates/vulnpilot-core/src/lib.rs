@@ -42,6 +42,7 @@ pub mod store_feeds;
 pub mod sync;
 pub mod threat;
 pub mod tor;
+pub mod traffic;
 pub mod ui_api;
 pub mod util;
 

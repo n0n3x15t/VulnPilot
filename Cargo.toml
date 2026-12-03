@@ -9,3 +9,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
+
+# Smaller debug builds (line tables are enough for backtraces); keeps target/ from filling small disks.
+[profile.dev]
+debug = "line-tables-only"

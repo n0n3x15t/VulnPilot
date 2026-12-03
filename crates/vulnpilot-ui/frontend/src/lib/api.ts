@@ -5,6 +5,7 @@ import * as mock from './mock';
 import type {
   AddTargetResult, TorSettings, TorStatus, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
+  TrafficEntry, TrafficEntrySummary, TrafficSaved, TrafficSettings as TrafficSettingsT, TrafficStatus,
 } from './types';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -35,6 +36,18 @@ export const api = {
   torStatus: (): Promise<TorStatus> => (inTauri ? invoke('tor_status') : later(mock.mockTorStatus(), 20)),
   torSet: (enabled: boolean, mode: 'embedded' | 'external', socks: string | null): Promise<TorStatus> => (inTauri ? invoke('tor_set', { enabled, mode, socks }) : later(mock.mockTorSet(enabled, mode, socks), 60)),
   torSettings: (): Promise<TorSettings> => (inTauri ? invoke('get_tor_settings') : later({ enabled: false, mode: 'embedded' as const, socks: null }, 10)),
+  trafficStatus: (): Promise<TrafficStatus> => (inTauri ? invoke('traffic_status') : later(mock.traffic.status(), 30)),
+  trafficCreateCa: (): Promise<TrafficStatus> => (inTauri ? invoke('traffic_create_ca') : later(mock.traffic.createCa(), 200)),
+  trafficTrustCa: (): Promise<TrafficStatus> => (inTauri ? invoke('traffic_trust_ca') : later(mock.traffic.trust(), 400)),
+  trafficRemoveAll: (): Promise<TrafficStatus> => (inTauri ? invoke('traffic_remove_all') : later(mock.traffic.removeAll(), 200)),
+  trafficStart: (): Promise<string> => (inTauri ? invoke('traffic_start') : later(mock.traffic.start(), 100)),
+  trafficStop: (): Promise<TrafficSaved | null> => (inTauri ? invoke('traffic_stop') : later(mock.traffic.stop(), 100)),
+  trafficSave: (): Promise<TrafficSaved | null> => (inTauri ? invoke('traffic_save') : later(mock.traffic.save(), 100)),
+  trafficList: (after: number, limit = 2000): Promise<TrafficEntrySummary[]> => (inTauri ? invoke('traffic_list', { after, limit }) : later(mock.traffic.list(after), 20)),
+  trafficEntry: (id: number): Promise<TrafficEntry | null> => (inTauri ? invoke('traffic_entry', { id }) : later(mock.traffic.entry(id), 20)),
+  trafficReplay: (id: number): Promise<[number, number]> => (inTauri ? invoke('traffic_replay', { id }) : new Promise((res, rej) => setTimeout(() => { try { res(mock.traffic.replay(id)); } catch (e) { rej(e instanceof Error ? e.message : String(e)); } }, 300))),
+  trafficClear: (): Promise<void> => (inTauri ? invoke('traffic_clear') : later(mock.traffic.clear(), 50)),
+  trafficSetSettings: (settings: TrafficSettingsT): Promise<TrafficSettingsT> => (inTauri ? invoke('traffic_set_settings', { settings }) : later(mock.traffic.setSettings(settings), 50)),
   runRecon: (host: string, tools: ReconTool[]): Promise<ReconReport> => (inTauri ? invoke('run_recon', { host, tools }) : later(mock.mockRecon(host, tools), 700)),
   scanRunning: (): Promise<boolean> => (inTauri ? invoke('scan_running') : later(cancelMock !== null, 10)),
 

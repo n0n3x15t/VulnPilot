@@ -21,15 +21,15 @@ const t = async (name, fn) => {
   const rows = () => p.locator('main tbody tr').count();
   const main = () => p.locator('main').innerText();
   const overflow = () => p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  const names = ['Overview', 'Targets', 'Scan', 'Findings', 'Packages', 'KEV feed', 'History', 'Recon'];
+  const names = ['Overview', 'Targets', 'Scan', 'Findings', 'Packages', 'KEV feed', 'History', 'Recon', 'Traffic'];
 
-  await t('keys 1-8 switch screens', async () => {
+  await t('keys 1-9 switch screens', async () => {
     for (const [i, n] of names.entries()) { await p.keyboard.press(String(i + 1)); assert((await tab()).includes(n), `${i + 1} -> ${n}`); }
   });
   await t('every screen renders and has no sideways scroll (1440 and 1000 px)', async () => {
     for (const w of [1440, 1000]) {
       await p.setViewportSize({ width: w, height: 900 });
-      for (let i = 1; i <= 8; i++) {
+      for (let i = 1; i <= 9; i++) {
         await p.keyboard.press(String(i)); await p.waitForTimeout(250);
         assert((await main()).length > 40, `screen ${i} empty at ${w}`);
         assert((await overflow()) <= 0, `overflow on screen ${i} at ${w}px`);
@@ -202,6 +202,36 @@ const t = async (name, fn) => {
     await p.keyboard.press('Escape');
     await p.keyboard.press('3'); await p.click('label.chip:has-text("Nuclei") input'); await p.keyboard.press('1');
     assert((await tab()).includes('Overview'), 'a focused checkbox does not swallow shortcuts');
+  });
+  await t('traffic: setup flow, live capture, filters, redacted detail, GET-only replay, remove', async () => {
+    await p.keyboard.press('9'); await p.waitForTimeout(300);
+    let txt = await main();
+    assert(txt.includes('Four steps') && txt.includes('Create a private certificate'));
+    assert(await p.locator('button:has-text("Start capturing")').isDisabled(), 'cannot start without a certificate');
+    await p.click('button:has-text("Create certificate")'); await p.waitForTimeout(400);
+    assert((await main()).includes('limited to:'), 'name constraints shown');
+    await p.click('button:has-text("Trust certificate")'); await p.waitForTimeout(600);
+    assert((await main()).includes('trusted'));
+    await p.click('button:has-text("Start capturing")'); await p.waitForTimeout(2600);
+    txt = await main();
+    assert(txt.includes('capturing · proxy 127.0.0.1:9091'), 'live view');
+    assert((await rows()) >= 4, 'requests stream in');
+    assert(Number(await p.locator('.stat:has-text("Passed through") .v').innerText()) > 0);
+    await p.click('button.chip:has-text("with issues")'); await p.waitForTimeout(200);
+    for (const tx of await p.locator('main tbody td:last-child').allInnerTexts()) assert(tx.trim().length > 0, 'only rows with issues');
+    await p.click('button.chip:has-text("everything")');
+    await p.click('main tbody tr:has-text("/api/reports/export")'); await p.waitForTimeout(300);
+    const d = await p.locator('[aria-label="Request detail"]').innerText();
+    assert(d.includes('[redacted]') && d.includes('PG::ConnectionBad'), 'response body shown, secrets redacted');
+    assert(!(await p.locator('button:has-text("Replay")').isDisabled()), 'GET can be replayed');
+    await p.click('main tbody tr:has-text("/api/projects/17")'); await p.waitForTimeout(300);
+    assert(await p.locator('button:has-text("Replay")').isDisabled(), 'PUT cannot be replayed');
+    assert.equal(await p.locator('main script').count(), 0, 'captured HTML is shown as text');
+    await p.click('button:has-text("Stop & save")'); await p.waitForTimeout(400);
+    assert((await p.locator('.toast').innerText()).includes('saved to Findings'));
+    await p.click('button:has-text("Setup")'); await p.waitForTimeout(200);
+    await p.click('button:has-text("Remove everything")'); await p.click('button:has-text("Yes, remove")'); await p.waitForTimeout(400);
+    assert((await main()).includes('Create certificate'), 'back to a clean setup');
   });
   await t('reduced motion is respected', async () => {
     const q = await ctx.newPage(); await q.emulateMedia({ reducedMotion: 'reduce' }); await q.goto(URL); await q.waitForTimeout(300);

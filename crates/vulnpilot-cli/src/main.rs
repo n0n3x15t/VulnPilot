@@ -54,6 +54,23 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum TrafficAction {
+    /// Create the VulnPilot certificate for the current scope (name-constrained to it)
+    Setup {
+        /// Also ask macOS to trust it (macOS shows its own password prompt)
+        #[arg(long)]
+        trust: bool,
+    },
+    /// Capture until Ctrl-C, printing each recorded request; findings are saved when you stop
+    Run {
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Untrust and delete the certificate and delete every capture
+    Remove,
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Scan hosts from the scope file, record the result, diff it against history and alert on what is new
     Scan {
@@ -121,6 +138,11 @@ enum Command {
     Sync,
     /// Print the DNS TXT record that proves you own a host, and check whether it is published
     Verify { host: String },
+    /// Read-only capture of your own browsing of in-scope sites (decrypts only in-scope HTTPS; never edits traffic)
+    Traffic {
+        #[command(subcommand)]
+        action: TrafficAction,
+    },
     /// Read-only recon of an in-scope host: DNS records, HTTP fingerprint and redirect chain,
     /// robots/sitemap/security.txt, advertised methods. Same scope, ownership, rate limit and audit log as a scan.
     Recon {
@@ -287,6 +309,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     let db_path = cli.db.clone().unwrap_or_else(paths::db_path);
     match cli.command {
         Command::Verify { host } => verify(&Scope::load(&cli.scope)?, &host).await,
+        Command::Traffic { action } => traffic_cmd(&cli.scope, &db_path, action).await,
         Command::Recon { host, tools, json } => recon_cmd(Scope::load(&cli.scope)?, host, tools, json).await,
         Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates } => {
             let scope = Scope::load(&cli.scope)?;
@@ -348,6 +371,52 @@ async fn verify(scope: &Scope, host: &str) -> Result<ExitCode> {
             Ok(ExitCode::from(1))
         }
     }
+}
+
+async fn traffic_cmd(scope_path: &std::path::Path, db_path: &std::path::Path, action: TrafficAction) -> Result<ExitCode> {
+    use vulnpilot_core::traffic::manager::{TrafficManager, TrafficSettings};
+    let m = TrafficManager::new(&paths::config_dir(), db_path, &paths::audit_log_path())?;
+    match action {
+        TrafficAction::Setup { trust } => {
+            let scope = Scope::load(scope_path)?;
+            let st = m.create_ca(&scope)?;
+            println!("Created {} for: {}", st.common_name.unwrap_or_default(), st.names.join(", "));
+            println!("  file        {}", st.path);
+            println!("  sha-256     {}", st.fingerprint.unwrap_or_default());
+            if trust {
+                m.trust_ca()?;
+                println!("Trusted on this Mac.");
+            } else {
+                println!("Trust it with --trust (macOS), or import the file into your browser's certificate settings.");
+            }
+        }
+        TrafficAction::Run { port } => {
+            let scope = Scope::load(scope_path)?;
+            if let Some(p) = port {
+                m.set_settings(TrafficSettings { port: p, ..m.settings() })?;
+            }
+            let addr = m
+                .start(
+                    &scope,
+                    Some(Arc::new(|e: vulnpilot_core::traffic::EntrySummary| {
+                        let issues = if e.issues > 0 { format!("  [{} issue(s)]", e.issues) } else { String::new() };
+                        println!("{:<7} {} {}{}{}", e.method, e.status, e.site, e.path.chars().filter(|c| !c.is_control()).collect::<String>(), issues);
+                    })),
+                )
+                .await?;
+            eprintln!("Capturing on {addr} (HTTP and HTTPS proxy). Only in-scope sites are recorded. Ctrl-C to stop.");
+            tokio::signal::ctrl_c().await.ok();
+            match m.stop(&scope)? {
+                Some(s) => eprintln!("Stopped. Saved to Findings: {} open, {} new, {} fixed across {} site(s).", s.open, s.new, s.resolved, s.sites),
+                None => eprintln!("Stopped. Nothing in scope was recorded."),
+            }
+        }
+        TrafficAction::Remove => {
+            m.remove_all()?;
+            println!("Certificate untrusted and deleted; captures deleted.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -> Result<ExitCode> {

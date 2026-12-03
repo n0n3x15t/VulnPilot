@@ -115,3 +115,16 @@ export interface AddTargetResult { host: string; scheme: 'http' | 'https'; added
 
 export interface TorStatus { enabled: boolean; mode: 'embedded' | 'external'; state: 'off' | 'connecting' | 'ready' | 'error'; progress: number; message: string; socks: string | null }
 export interface TorSettings { enabled: boolean; mode: 'embedded' | 'external'; socks: string | null }
+
+// ---- Traffic ----
+export interface TrafficIssue { check: string; severity: Sev; title: string; detail: string; fix: string; per_site: boolean }
+export interface TrafficEntrySummary { id: number; at: string; method: string; status: number; host: string; site: string; path: string; kind: string; size: number; duration_ms: number; worst: Sev | null; issues: number }
+export interface TrafficEntry {
+  id: number; at: string; method: string; scheme: string; host: string; port: number; path: string; status: number; kind: string; duration_ms: number;
+  req_headers: [string, string][]; req_body: string | null; resp_headers: [string, string][]; resp_body: string | null; resp_size: number; body_note: string | null; issues: TrafficIssue[];
+}
+export interface TrafficCounters { recorded: number; passed_through: number; other_sites: number; not_covered: string[]; errors: number; issues: number }
+export interface TrafficSettings { port: number; retention_days: number; keep_body_kb: number }
+export interface TrafficCaStatus { exists: boolean; common_name: string | null; fingerprint: string | null; created: string | null; names: string[]; missing_names: string[]; trusted: boolean | null; path: string }
+export interface TrafficStatus { running: boolean; address: string | null; ca: TrafficCaStatus; counters: TrafficCounters; settings: TrafficSettings; platform_can_trust: boolean }
+export interface TrafficSaved { scan_id: number | null; sites: number; new: number; resolved: number; open: number }
