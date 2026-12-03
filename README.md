@@ -404,6 +404,26 @@ Every run is rate-limited from `rate_limit_per_sec` (passed to each tool's own f
 
 What is never built, whatever the mode: auto-exploitation to gain a shell or exfiltrate data. Detection, not takeover.
 
+## Domain-registration expiry (`rdap`) — the one out-of-scope lookup
+
+```bash
+vulnpilot-cli rdap app.example.com                            # registration dates for the host's domain
+```
+
+Every other request in VulnPilot goes to a host in your scope file. **This one does not**: RDAP (the JSON successor
+to WHOIS) answers from a public **registry** server, which is not your host and cannot be in scope. So it is the one
+deliberate exception, and it is tightly fenced:
+
+- **opt-in** — it only runs when you ask for it, never inside a scan or a normal recon;
+- **tied to your scope** — it refuses unless the host is already in `scope.yaml`, and only fetches `…/domain/<your
+  domain>`;
+- **Tor-aware, fail-closed** — in Tor mode it goes through Tor, and if Tor is not connected it fails rather than
+  revealing your IP;
+- **audit-logged**, and marked in the log as an out-of-scope registry lookup.
+
+It warns when the domain registration has expired or expires within 30 days. (Certificate expiry is covered in-scope by
+the `tls`/`email` recon and a `tls-expiry` finding, with no extra request.)
+
 ## Local code checks (`code`)
 
 An offline, read-only scan of a directory on disk — no network, no scope. Finds committed secrets (redacted in output)

@@ -27,6 +27,7 @@ pub mod osv;
 pub mod ownership;
 pub mod paths;
 pub mod pipeline;
+pub mod rdap;
 pub mod recon;
 pub mod recon_extra;
 pub mod recon_deep;

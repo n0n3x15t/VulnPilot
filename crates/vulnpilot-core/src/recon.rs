@@ -415,11 +415,20 @@ pub async fn run(client: &ScopedClient, dns_client: Option<&ScopedDns>, entry: &
         let (summary, home, cert) = fetch_home(client, entry).await;
         home_text = home.as_ref().map(|r| r.text());
         if want(Tool::Tls) {
-            rep.tls = Some(match (&cert, entry.scheme) {
+            let tls = match (&cert, entry.scheme) {
                 (Some(der), _) => crate::recon_extra::parse_cert(der, entry.hostname(), time::OffsetDateTime::now_utc()),
                 (None, crate::scope::Scheme::Http) => crate::recon_extra::TlsRecon { errors: vec!["this site is scanned over plain http, so there is no certificate to read".into()], ..Default::default() },
                 (None, _) => crate::recon_extra::TlsRecon { errors: vec!["no certificate was received (the site did not answer)".into()], ..Default::default() },
-            });
+            };
+            // Certificate-expiry monitor (in-scope: read from the same connection, no extra request).
+            if tls.errors.is_empty() {
+                if tls.days_left < 0 {
+                    rep.findings.push(crate::model::Finding::new("tls-expiry", "TLS certificate expired", crate::model::Severity::High, crate::model::Tier::Passive, entry.hostname(), "/", crate::model::Evidence::new(format!("TLS handshake with {}", entry.hostname()), format!("the certificate expired {} day(s) ago ({})", -tls.days_left, tls.not_after), None), "Renew and deploy a valid certificate now; browsers are rejecting this site."));
+                } else if tls.days_left < 14 {
+                    rep.findings.push(crate::model::Finding::new("tls-expiry", "TLS certificate expiring soon", crate::model::Severity::Medium, crate::model::Tier::Passive, entry.hostname(), "/", crate::model::Evidence::new(format!("TLS handshake with {}", entry.hostname()), format!("the certificate expires in {} day(s) ({})", tls.days_left, tls.not_after), None), "Renew the certificate before it expires; automate renewal if you can."));
+                }
+            }
+            rep.tls = Some(tls);
         }
         if let Some(resp) = &home {
             if want(Tool::Headers) {

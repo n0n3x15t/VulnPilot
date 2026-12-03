@@ -173,6 +173,15 @@ enum Command {
         #[command(subcommand)]
         action: TrafficAction,
     },
+    /// Domain-registration expiry via RDAP. NOTE: this contacts a public registry server, the one deliberate
+    /// out-of-scope request — opt-in only, for a host in your scope file, Tor-aware and audit-logged.
+    Rdap {
+        /// Host as written in scope.yaml (its registrable domain is looked up)
+        host: String,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
     /// Offline scan of a local directory for committed secrets and risky Docker / IaC configuration.
     /// Reads files only; no network, no scope. Exits non-zero if anything is found.
     Code {
@@ -356,6 +365,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Verify { host } => verify(&Scope::load(&cli.scope)?, &host).await,
         Command::Traffic { action } => traffic_cmd(&cli.scope, &db_path, action).await,
+        Command::Rdap { host, json } => rdap_cmd(Scope::load(&cli.scope)?, host, json).await,
         Command::Code { path, json } => code_cmd(path, json),
         Command::Tools { action } => tools_cmd(Scope::load(&cli.scope)?, action).await,
         Command::Recon { host, tools, json } => recon_cmd(Scope::load(&cli.scope)?, host, tools, json).await,
@@ -482,6 +492,29 @@ async fn traffic_cmd(scope_path: &std::path::Path, db_path: &std::path::Path, ac
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn rdap_cmd(scope: Scope, host: String, json: bool) -> Result<ExitCode> {
+    // tie the lookup to a host you have put in scope, even though the request goes to the registry
+    scope.find_host(&host).with_context(|| format!("{host} is not in the scope file: add it before looking up its registration"))?;
+    let audit = vulnpilot_core::audit::AuditLog::open(Some(&paths::audit_log_path()))?;
+    let info = vulnpilot_core::rdap::lookup(&host, &audit).await?;
+    let findings = vulnpilot_core::rdap::findings(&host, &info);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&info)?);
+    } else {
+        println!("domain       {}", info.domain);
+        println!("registrar    {}", info.registrar.as_deref().unwrap_or("—"));
+        println!("registered   {}", info.registered.as_deref().unwrap_or("—"));
+        println!("expires      {}{}", info.expires.as_deref().unwrap_or("—"), info.days_left.map(|d| format!("  ({d} day(s) left)")).unwrap_or_default());
+        if !info.statuses.is_empty() {
+            println!("status       {}", info.statuses.join(", "));
+        }
+        for f in &findings {
+            println!("  [{}] {}", f.severity.label(), f.title);
+        }
+    }
+    Ok(if findings.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) })
 }
 
 fn code_cmd(path: PathBuf, json: bool) -> Result<ExitCode> {
