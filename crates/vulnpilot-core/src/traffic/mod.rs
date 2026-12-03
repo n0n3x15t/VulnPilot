@@ -11,6 +11,7 @@
 pub mod analyse;
 pub mod ca;
 pub mod capture;
+pub mod har;
 pub mod proxy;
 pub mod manager;
 pub mod session;

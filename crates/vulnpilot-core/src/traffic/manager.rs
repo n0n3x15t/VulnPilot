@@ -201,6 +201,22 @@ impl TrafficManager {
         self.store.clear()
     }
 
+    /// Export every current capture as a HAR 1.2 document (already redacted).
+    pub fn export_har(&self) -> String {
+        super::har::export(&self.store.all())
+    }
+
+    /// Import a HAR file saved from a browser's DevTools: scope-filtered, redacted and analysed offline, then
+    /// added to the current captures. Returns how many in-scope exchanges were kept.
+    pub fn import_har(&self, scope: &Scope, har: &str) -> Result<usize> {
+        let entries = super::har::import(har, scope)?;
+        let n = entries.len();
+        for e in entries {
+            self.store.push(e);
+        }
+        Ok(n)
+    }
+
     /// Send a recorded GET once more, through the normal scope check, rate limit and audit log (never with the
     /// user's cookies: those were never stored). Anything but GET is refused.
     pub async fn replay(&self, scope: &Scope, id: u64) -> Result<(u16, usize)> {

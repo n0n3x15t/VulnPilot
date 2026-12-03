@@ -88,6 +88,14 @@ enum TrafficAction {
         #[arg(long)]
         port: Option<u16>,
     },
+    /// Analyse a HAR file saved from your browser's DevTools, offline: scope-filtered, redacted, checked
+    Import {
+        /// Path to the .har file
+        file: PathBuf,
+        /// Print the findings as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Untrust and delete the certificate and delete every capture
     Remove,
 }
@@ -450,6 +458,23 @@ async fn traffic_cmd(scope_path: &std::path::Path, db_path: &std::path::Path, ac
                 Some(s) => eprintln!("Stopped. Saved to Findings: {} open, {} new, {} fixed across {} site(s).", s.open, s.new, s.resolved, s.sites),
                 None => eprintln!("Stopped. Nothing in scope was recorded."),
             }
+        }
+        TrafficAction::Import { file, json } => {
+            let scope = Scope::load(scope_path)?;
+            let har = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+            let entries = vulnpilot_core::traffic::har::import(&har, &scope)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else {
+                let issues: usize = entries.iter().map(|e| e.issues.len()).sum();
+                println!("imported {} in-scope exchange(s) (out-of-scope requests dropped); {} issue(s) found", entries.len(), issues);
+                for e in &entries {
+                    for i in &e.issues {
+                        println!("  [{}] {} {}{} — {}", i.severity.label(), e.method, e.site(), e.path, i.title);
+                    }
+                }
+            }
+            return Ok(if entries.iter().any(|e| !e.issues.is_empty()) { ExitCode::from(2) } else { ExitCode::SUCCESS });
         }
         TrafficAction::Remove => {
             m.remove_all()?;
