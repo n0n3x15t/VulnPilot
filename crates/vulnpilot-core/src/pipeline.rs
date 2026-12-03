@@ -319,6 +319,9 @@ pub struct ReconRequest {
     pub token_path: PathBuf,
     pub system_proxy: bool,
     pub stop: Arc<AtomicBool>,
+    /// Where the third-party-script baseline is kept (so a new recon can flag new scripts). `None` disables
+    /// the watch (used in tests so recon stays side-effect-free there).
+    pub script_baseline: Option<PathBuf>,
     /// Test hook: a resolver to use instead of the system one (for both the ownership gate and DNS recon).
     pub resolver: Option<Arc<dyn crate::dns::Dns>>,
 }
@@ -350,7 +353,26 @@ pub async fn run_recon(req: ReconRequest) -> Result<crate::recon::ReconReport> {
         ClientOptions { audit_log: Some(req.audit_log.clone()), stop: req.stop.clone(), system_proxy: req.system_proxy, ..Default::default() },
     )?;
     let dns = crate::dns::ScopedDns::new(resolver, client.clone());
-    Ok(crate::recon::run(&client, Some(&dns), &entry, &req.tools).await)
+    let mut report = crate::recon::run(&client, Some(&dns), &entry, &req.tools).await;
+
+    // Third-party script watch: compare this run's page scripts against the stored baseline, flag new/changed
+    // third-party scripts, then update the baseline. Only when a baseline path is configured and page ran.
+    if let (Some(path), Some(page)) = (&req.script_baseline, &report.page) {
+        use crate::scriptwatch::{Baseline, ScriptRef};
+        let current: Vec<ScriptRef> = page.scripts.iter().map(ScriptRef::from).collect();
+        let mut baseline = Baseline::load(path);
+        let changes = crate::scriptwatch::diff(baseline.get(entry.hostname()).map(Vec::as_slice), &current);
+        report.findings.extend(crate::scriptwatch::findings(entry.hostname(), &changes));
+        report.script_changes = changes;
+        baseline.set(entry.hostname(), current);
+        if let Err(e) = baseline.save(path) {
+            report.findings.push(crate::model::Finding::new(
+                "script-watch", "Could not update the script baseline", crate::model::Severity::Info, crate::model::Tier::Passive,
+                entry.hostname(), "/", crate::model::Evidence::new("local", format!("writing {}: {e}", path.display()), None), "Check the config directory is writable.",
+            ));
+        }
+    }
+    Ok(report)
 }
 
 // ---- external tools (nmap, sqlmap, dalfox, …): the ownership gate is the hard requirement -----------------

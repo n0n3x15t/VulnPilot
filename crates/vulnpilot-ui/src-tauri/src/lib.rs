@@ -227,6 +227,7 @@ async fn run_recon(host: String, tools: Vec<String>) -> Res<vulnpilot_core::reco
         token_path: paths::config_dir().join("tokens.json"),
         system_proxy: false,
         stop: Arc::new(AtomicBool::new(false)),
+        script_baseline: Some(paths::config_dir().join("script-baseline.json")),
         resolver: None,
     })
     .await

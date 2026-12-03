@@ -173,6 +173,18 @@
           <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="pg">
             <div class="ph"><h2 id="pg">Page map</h2><span class="hint">{r.page.forms.length} forms · {r.page.scripts.length} scripts · {r.page.internal_links} internal links</span></div>
             {#each r.page.notes as n}<div class="t-warn" style="padding:6px 16px;font-size:12px;border-bottom:1px solid var(--line2)">⚠ {n}</div>{/each}
+            {#if r.script_changes.length}
+              <div style="padding:6px 16px;border-bottom:1px solid var(--line2)">
+                <span class="lbl">Changes since last recon</span>
+                {#each r.script_changes as c, i (i)}
+                  <div class="mono" style="font-size:12px;overflow-wrap:anywhere">
+                    {#if c.kind === 'added'}<span class="t-bad">+ new {c.third_party ? 'third-party' : 'same-site'}</span> {c.src}{#if !c.integrity}<span class="t-warn"> · no integrity</span>{/if}
+                    {:else if c.kind === 'integrity_lost'}<span class="t-warn">! lost integrity</span> {c.src}
+                    {:else}<span class="t-mute">− removed</span> {c.src}{/if}
+                  </div>
+                {/each}
+              </div>
+            {/if}
             {#if r.page.forms.length}
               <table class="tbl" style="font-size:12px"><thead><tr><th>Form action</th><th>Method</th><th>Inputs</th><th>Kind</th></tr></thead><tbody>
                 {#each r.page.forms as f, i (i)}<tr><td class="mono">{f.action}</td><td>{f.method}</td><td>{f.inputs}</td><td class={f.password ? 't-acc' : 't-dim'}>{[f.password ? 'login' : '', f.file_upload ? 'file upload' : ''].filter(Boolean).join(', ') || 'other'}</td></tr>{/each}

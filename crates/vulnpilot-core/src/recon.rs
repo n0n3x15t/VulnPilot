@@ -148,6 +148,9 @@ pub struct ReconReport {
     /// Security issues these deeper tools found (the original recon tools report none).
     #[serde(default)]
     pub findings: Vec<crate::model::Finding>,
+    /// Third-party scripts that appeared or changed since the last recon (from the page tool's script list).
+    #[serde(default)]
+    pub script_changes: Vec<crate::scriptwatch::ScriptChange>,
     pub stopped: bool,
 }
 
@@ -400,7 +403,7 @@ pub async fn methods(client: &ScopedClient, entry: &HostEntry) -> MethodsRecon {
 /// Run the chosen tools against one in-scope host. `dns` is `None` when no resolver is available.
 pub async fn run(client: &ScopedClient, dns_client: Option<&ScopedDns>, entry: &HostEntry, tools: &[Tool]) -> ReconReport {
     let want = |t: Tool| tools.contains(&t);
-    let mut rep = ReconReport { host: entry.host.clone(), tools: tools.to_vec(), dns: None, http: None, tls: None, headers: None, page: None, files: vec![], methods: None, email: None, api_spec: vec![], takeover: None, js: None, findings: vec![], stopped: false };
+    let mut rep = ReconReport { host: entry.host.clone(), tools: tools.to_vec(), dns: None, http: None, tls: None, headers: None, page: None, files: vec![], methods: None, email: None, api_spec: vec![], takeover: None, js: None, findings: vec![], script_changes: vec![], stopped: false };
     if want(Tool::Dns) {
         if let Some(d) = dns_client {
             rep.dns = Some(dns(d, entry.hostname()).await);
@@ -655,6 +658,19 @@ pub fn to_text(r: &ReconReport) -> String {
         list(&mut o, "endpoints", &j.endpoints);
         list(&mut o, "secrets", &j.secret_hits);
     }
+    if !r.script_changes.is_empty() {
+        o.push_str("SCRIPT WATCH (since last recon)\n");
+        for c in &r.script_changes {
+            use crate::scriptwatch::ScriptChange::*;
+            let line = match c {
+                Added { src, third_party, .. } => format!("  + {} {}", if *third_party { "third-party" } else { "same-site" }, clean(src)),
+                Removed { src } => format!("  - removed {}", clean(src)),
+                IntegrityLost { src } => format!("  ! lost integrity hash {}", clean(src)),
+            };
+            o.push_str(&line);
+            o.push('\n');
+        }
+    }
     if !r.findings.is_empty() {
         o.push_str(&format!("FINDINGS ({})\n", r.findings.len()));
         for f in &r.findings {
@@ -724,7 +740,7 @@ mod tests {
 
     #[test]
     fn report_json_keeps_the_field_names_the_front_end_expects() {
-        let r = ReconReport { host: "a".into(), tools: Tool::ALL.to_vec(), dns: Some(DnsRecon::default()), http: Some(HttpRecon::default()), tls: Some(Default::default()), headers: Some(Default::default()), page: Some(Default::default()), files: vec![FileRecon { path: "/x".into(), found: false, status: None, summary: vec![] }], methods: Some(MethodsRecon::default()), email: None, api_spec: vec![], takeover: None, js: None, findings: vec![], stopped: false };
+        let r = ReconReport { host: "a".into(), tools: Tool::ALL.to_vec(), dns: Some(DnsRecon::default()), http: Some(HttpRecon::default()), tls: Some(Default::default()), headers: Some(Default::default()), page: Some(Default::default()), files: vec![FileRecon { path: "/x".into(), found: false, status: None, summary: vec![] }], methods: Some(MethodsRecon::default()), email: None, api_spec: vec![], takeover: None, js: None, findings: vec![], script_changes: vec![], stopped: false };
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["tools"], serde_json::json!(["dns", "http", "tls", "headers", "page", "files", "methods", "email", "api_spec", "takeover", "js"]));
         for k in ["tls", "headers", "page", "api_spec", "findings"] { assert!(v.get(k).is_some(), "{k}"); }
@@ -753,6 +769,7 @@ mod tests {
             takeover: None,
             js: None,
             findings: vec![],
+            script_changes: vec![],
             stopped: false,
         };
         let t = to_text(&r);

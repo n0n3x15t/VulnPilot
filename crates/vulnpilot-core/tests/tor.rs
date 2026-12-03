@@ -133,6 +133,7 @@ async fn local_and_private_targets_are_skipped_in_tor_mode_with_a_reason() {
         token_path: dir.join("tokens.json"),
         system_proxy: false,
         stop: Default::default(),
+        script_baseline: None,
         resolver: None,
     })
     .await

@@ -348,6 +348,11 @@ proof, rate limit, stop flag, audit log, Tor mode). Eleven tools:
 | `takeover` | a dangling CNAME pointing at an unclaimed provider resource (S3, GitHub Pages, Heroku, Azure, …) | DNS + the home page (reused) |
 | `js` | old front-end libraries, secrets leaked in client-side scripts (redacted in evidence), API endpoints referenced | the in-scope scripts only |
 
+The `page` tool also runs a **third-party script watch**: it remembers the scripts each page loaded last time
+(a small baseline in the config directory, keyed by host) and flags any that are **new** or that **lost** their
+Subresource-Integrity hash since the last recon. A new third-party script on a page you did not change is the classic
+sign of a supply-chain (Magecart) compromise. The first recon of a host just establishes the baseline.
+
 `http`, `tls`, `headers`, `page`, `takeover` and `js` share **one** request for the home page. `email`, `apispec`,
 `takeover` and `js` also raise **findings** (e.g. DMARC p=none, GraphQL introspection, a dangling CNAME, a leaked key).
 Names found on a certificate, paths in robots.txt, links on the page and **third-party scripts are listed, never
@@ -450,6 +455,7 @@ real responses. It is a read-only local proxy: it **never edits, holds, rewrites
 ```bash
 vulnpilot-cli traffic setup --trust     # create the private CA (and on macOS, trust it in your login keychain)
 vulnpilot-cli traffic run --port 9091   # capture; Ctrl+C stops and saves issues to Findings
+vulnpilot-cli traffic import browse.har # analyse a HAR saved from DevTools, offline (no proxy, no network)
 vulnpilot-cli traffic remove            # untrust and delete the CA and all captures
 ```
 
@@ -475,6 +481,10 @@ at `http://<proxy>/vulnpilot-ca.pem`.
 - The CA private key is a `0600` file in `<config>/traffic/`, not in the Keychain. macOS trust is done with
   `security add-trusted-cert`; check your browser honours the name constraints before relying on it.
 - If `NO_PROXY` includes `localhost`, tools like curl will bypass the proxy for local test sites.
+- **HAR import/export.** `traffic import <file.har>` analyses a HAR you saved from your browser's DevTools entirely
+  offline: out-of-scope requests are dropped, headers and bodies are redacted (a DevTools HAR is raw), then the same
+  passive checks run. The app can also export its captures to HAR. This is CLI-only on purpose — the desktop app ships
+  with no filesystem capability.
 
 ## Desktop app
 

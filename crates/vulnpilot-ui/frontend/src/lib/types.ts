@@ -114,7 +114,8 @@ export interface ApiSpecHit { path: string; status: number; kind: string }
 export interface TakeoverResult { cname: string[]; provider: string | null; vulnerable: boolean; note: string }
 export interface JsRecon { scripts_analysed: number; libraries: string[]; endpoints: string[]; secret_hits: string[] }
 export interface ReconFinding { check_id: string; title: string; severity: Sev; host: string; endpoint: string; remediation: string; evidence: { request: string; note: string; snippet: string | null } }
-export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; tls: TlsRecon | null; headers: HeadersRecon | null; page: PageRecon | null; files: FileRecon[]; methods: MethodsRecon | null; email: EmailRecon | null; api_spec: ApiSpecHit[]; takeover: TakeoverResult | null; js: JsRecon | null; findings: ReconFinding[]; stopped: boolean }
+export type ScriptChange = { kind: 'added'; src: string; third_party: boolean; integrity: boolean } | { kind: 'removed'; src: string } | { kind: 'integrity_lost'; src: string };
+export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; tls: TlsRecon | null; headers: HeadersRecon | null; page: PageRecon | null; files: FileRecon[]; methods: MethodsRecon | null; email: EmailRecon | null; api_spec: ApiSpecHit[]; takeover: TakeoverResult | null; js: JsRecon | null; findings: ReconFinding[]; script_changes: ScriptChange[]; stopped: boolean }
 
 // External security tools (nmap, httpx, dalfox, sqlmap, …)
 export interface ToolInfo { id: string; summary: string; intensity: 'passive' | 'active'; installed: boolean; via_scan: boolean }

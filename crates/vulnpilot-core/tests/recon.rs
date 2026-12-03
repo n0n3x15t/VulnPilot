@@ -39,6 +39,7 @@ fn req(scope: Scope, host: &str, tools: Vec<Tool>, log: &std::path::Path) -> Rec
         audit_log: log.to_path_buf(),
         token_path: std::env::temp_dir().join("vp-recon-no-tokens.json"),
         system_proxy: false,
+        script_baseline: None,
         stop: Default::default(),
         resolver: Some(Arc::new(FakeDns)),
     }

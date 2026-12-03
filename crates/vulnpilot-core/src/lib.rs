@@ -37,6 +37,7 @@ pub mod render;
 pub mod scanner;
 pub mod scopeproxy;
 pub mod schedule;
+pub mod scriptwatch;
 pub mod scope;
 pub mod scoring;
 pub mod store;

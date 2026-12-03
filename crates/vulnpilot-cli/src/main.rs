@@ -579,6 +579,7 @@ async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -
         token_path: token_path(),
         system_proxy: false,
         stop,
+        script_baseline: Some(paths::config_dir().join("script-baseline.json")),
         resolver: None,
     })
     .await?;
