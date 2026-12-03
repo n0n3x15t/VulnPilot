@@ -327,19 +327,29 @@ on Linux) as well as the bundled roots, so a TLS-inspecting proxy whose CA is in
 ## Recon tools (`recon`)
 
 ```bash
-vulnpilot-cli recon app.example.com                 # everything below
-vulnpilot-cli recon app.example.com --tools dns,http --json
+vulnpilot-cli recon app.example.com                          # every tool
+vulnpilot-cli recon app.example.com --tools tls,headers,page --json
 ```
 
-Read-only information gathering about an **in-scope** host, behind the same gates as a scan (scope file, ownership proof,
-rate limit, stop flag, audit log). `dns`: A/AAAA, CNAME, NS, MX, TXT, CAA, SOA, SPF and DMARC. `http`: the home page,
-the redirect chain (walked hop by hop; an off-scope hop is shown and **not followed**), title, server, detected technology,
-cookie *names*, and which security headers are present. `files`: `robots.txt`, `sitemap.xml`, `/.well-known/security.txt`
-(listed disallowed paths are never fetched). `methods`: one `OPTIONS` request; advertised `PUT`/`DELETE` etc. are flagged,
-never tried. Output from the target has terminal control characters stripped.
+Read-only information gathering about one **in-scope** website, behind the same gates as a scan (scope file, ownership
+proof, rate limit, stop flag, audit log, Tor mode). Seven tools:
+
+| Tool | What it shows | Requests |
+|---|---|---|
+| `dns` | A/AAAA, CNAME, NS, MX, TXT, CAA, SOA; mail security: SPF, DMARC, MTA-STS, TLS-RPT, BIMI | DNS lookups for the site's own names only |
+| `http` | redirect chain (an off-scope hop is shown, **not followed**), title, server, technology, CDN/WAF, cookie names and flags | the home page |
+| `tls` | certificate subject, issuer, validity and days left, key and signature, whether it covers the host, every name on it | none extra (read from the same connection) |
+| `headers` | security headers graded A to F with the reason for each (HSTS, CSP, framing, nosniff, referrer, permissions, COOP/CORP, version banners) | none extra |
+| `page` | forms (login, file upload), scripts (third party, integrity hash), iframes, linked paths, other sites referenced | none extra |
+| `files` | robots.txt, sitemap.xml, security.txt, humans.txt, openid-configuration | one GET each |
+| `methods` | the `Allow` header; advertised PUT/DELETE are flagged, never tried | one OPTIONS |
+
+`http`, `tls`, `headers` and `page` share **one** request for the home page. Names found on a certificate, paths in
+robots.txt and links on the page are **listed, never contacted**. Cookie values are never kept. Output from the target
+has control characters stripped.
 
 Left out on purpose, because each would reach names or ports the scope file does not list: subdomain brute-forcing,
-certificate-transparency lookups, port scanning, raw TLS probing.
+certificate-transparency lookups, port scanning.
 
 ## Tor mode
 
@@ -369,34 +379,39 @@ even when the target is directly reachable, and a blocked state refuses scan, fe
 - Tor's own connections to the Tor network (guards/relays) are, of course, direct: that is how Tor works. If Tor is
   blocked on your network, use bridges via your own Tor (`--tor-socks`).
 
-## Desktop app (Phase 5)
+## Desktop app
 
-A Tauri v2 app (Rust shell + Svelte/Vite/TypeScript front end) in the "cinematic terminal" design. Screens:
-`1 overview`, `2 targets`, `3 scan`, `4 findings`, `5 packages`, `6 kev`, `7 history`, `8 recon`. Keys: `1`-`8` switch, `s` scans, `/` searches findings, `t` opens the theme picker, **`n` (or `a`, or Cmd/Ctrl+N) opens "add a site to test"**.
+A Tauri v2 app (Rust shell + Svelte/Vite/TypeScript front end) in the "Mission Control" design: a sidebar and
+full-window panes, dense tables, and a detail panel on the right.
 
-**Add a site:** type a URL (`https://shop.example.com`, or just `shop.example.com`) and tick that you own it or have written permission. The host is appended to your scope file (comments are kept; a `.bak` is made if the file has to be rewritten), starting conservative (`active_ok: false` unless you ask). It does **not** bypass anything: with `require_ownership_proof: true` the host is still skipped until its DNS TXT record verifies. Only http/https addresses are accepted; credentials, wildcards and non-hosts are refused.
+| Screen | Key | What you do there |
+|---|---|---|
+| Overview | 1 | exploited-vulnerability alert, totals, every website ranked by risk, fix-first list, trend |
+| Targets | 2 | the scope: websites, ownership status and the DNS record to publish, add a site |
+| Scan | 3 | pick websites and options; live counters, a checks-by-website grid, the request log as it happens |
+| Findings | 4 | **one website at a time** (or all): filters, sorting, evidence, score breakdown, fix |
+| Packages | 5 | lockfile audits per project; vulnerable and outdated packages with the version to upgrade to |
+| KEV feed | 6 | CISA known-exploited vulnerabilities; the ones affecting you on top |
+| History | 7 | every run, a per-severity chart, and what changed (new, fixed, worse, not re-checked) |
+| Recon | 8 | the seven recon tools above, per website |
 
-**Themes** (press `t`: arrows preview live, Enter keeps, Esc cancels; remembered between runs): `terminal` (green on black), `amber` (CRT), `midnight` (blue on navy), and `paper` (a light theme). All colours come from CSS variables, so adding one is one block in `app.css`.
+Keys: `1`-`8` screens · `/` search findings · `s` scan · `n` add a site · `t` theme · `o` Tor mode · `⌘K`/`Ctrl+K`
+command palette (jump to any screen or website, or run an action).
 
-- **No logic in the shell.** `crates/vulnpilot-core/src/ui_api.rs` holds every view model and query (ranked findings,
-  per-host diffs, KEV matches, package rows, report rendering) with unit tests. The `#[tauri::command]` functions in
-  `crates/vulnpilot-ui/src-tauri/src/lib.rs` only marshal arguments. A scan runs through the same `pipeline::run_scan`
-  as the CLI, so it hits the same `ScopedClient` choke point, ownership gate and audit log.
-- **Scan output is untrusted.** It is rendered as escaped text only. There is no `{@html}`, `innerHTML` or similar; a
-  vitest test fails the build if one appears. The mock data includes `<script>` and `<img onerror>` strings to prove it.
-- **Minimal capabilities.** `capabilities/default.json` grants only `core:default`: no filesystem, shell, HTTP or opener
-  plugin. "Open HTML report" renders to `<config>/reports/` and opens it with the OS (`open`).
-- **`--active` toggle** is disabled unless a selected host has `active_ok: true`; the core re-checks it anyway.
-- **Scope file** is found via `<config>/ui.json` (set from the Targets screen), then `<config>/scope.yaml`, then `./scope.yaml`.
-- **Tables** use TanStack `table-core` (sorting and filtering); fonts are bundled (JetBrains Mono), so it works offline.
+Themes (press `t`): Graphite (default), Midnight, Forest, and Paper (light). The window frame follows the theme.
 
-Develop in a browser with mock data (no Rust needed):
+- **No logic in the shell.** `crates/vulnpilot-core/src/ui_api.rs` holds every view model and query, with unit tests.
+  The `#[tauri::command]` functions only marshal arguments. Scans, recon and audits run through the same pipeline as the CLI.
+- **Scan output is untrusted** and rendered as escaped text only (no `{@html}`/`innerHTML`; a test enforces it).
+- **Minimal capabilities**: `core:default` plus window drag/maximise/theme/background. No filesystem, shell, HTTP or opener plugin.
+
+Develop in a browser with sample data (no Rust needed):
 
 ```bash
 cd crates/vulnpilot-ui/frontend && npm install && npm run dev      # http://localhost:5173
 npm run check && npm test                                          # svelte-check + vitest
 npm run build && npx vite preview --port 4173 &                    # then, with Playwright installed:
-node e2e/ui.e2e.cjs                                                # 17 browser checks (keys, filters, sorting, scan, themes, overflow)
+node e2e/ui.e2e.cjs                                                # 20 browser checks
 ```
 
 Run or build the real app on your Mac (needs Xcode Command Line Tools: `xcode-select --install`):
@@ -407,9 +422,8 @@ npm run tauri -- dev                                               # run with ho
 npm run tauri -- build                                             # produces .app and .dmg
 ```
 
-The bundles land in `target/release/bundle/macos/VulnPilot.app` and `target/release/bundle/dmg/`. The desktop crate is
-excluded from the workspace `default-members` (on Linux it needs GTK/WebKit), so plain `cargo test` skips it; build it with
-`cargo build -p vulnpilot-ui`. The app is unsigned: open it with right-click > Open the first time.
+The bundles land in `target/release/bundle/macos/VulnPilot.app` and `target/release/bundle/dmg/`. The app is unsigned:
+open it with right-click > Open the first time.
 
 ## Honest limits
 

@@ -14,18 +14,23 @@ export const findingColumns: ColumnDef<FindingRow>[] = [
   { id: 'title', header: 'FINDING', accessorKey: 'title' },
   { id: 'location', header: 'WHERE', accessorKey: 'location' },
   { id: 'age', header: 'AGE', accessorKey: 'age_days', sortDescFirst: true },
+  { id: 'check', header: 'CHECK', accessorKey: 'check_id' },
+  { id: 'epss', header: 'EPSS', accessorFn: (r) => r.epss ?? -1, sortDescFirst: true },
 ];
 
 export interface FindingFilter {
+  /** `all`, a website host, or `deps:<project>`. */
+  site: string;
   severities: Sev[]; // empty = all
   kevOnly: boolean;
   source: 'all' | 'host' | 'dependency';
   query: string;
 }
 
-export const noFilter: FindingFilter = { severities: [], kevOnly: false, source: 'all', query: '' };
+export const noFilter: FindingFilter = { site: 'all', severities: [], kevOnly: false, source: 'all', query: '' };
 
 export function matches(r: FindingRow, f: FindingFilter): boolean {
+  if (f.site !== 'all' && r.host !== f.site) return false;
   if (f.kevOnly && !r.kev) return false;
   if (f.severities.length && !f.severities.includes(r.severity)) return false;
   if (f.source !== 'all' && r.source !== f.source) return false;

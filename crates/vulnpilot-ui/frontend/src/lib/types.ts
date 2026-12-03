@@ -11,12 +11,13 @@ export interface ScopeState {
 
 export interface FindingRow {
   key: string; source: 'host' | 'dependency'; host: string; endpoint: string; location: string;
-  check_id: string; title: string; severity: Sev; score: number; kev: boolean; cve: string | null;
+  check_id: string; title: string; severity: Sev; score: number; kev: boolean; cve: string | null; epss: number | null;
   tier: 'active' | 'passive'; first_seen: string; age_days: number;
 }
 
 export interface FindingDetail {
   row: FindingRow; request: string; note: string; snippet: string | null; remediation: string;
+  score_base: number; score_context: number; score_exploit: number;
   report_scan_id: number | null;
 }
 
@@ -61,7 +62,7 @@ export interface PackagesView { projects: ProjectView[]; last_audit_at: string |
 
 export interface HistoryRow {
   id: number; started_at: string; finished_at: string; mode: string; host_count: number;
-  counts: SeverityCounts; new: number; resolved: number; escalated: number; unreachable: number;
+  counts: SeverityCounts; new: number; resolved: number; escalated: number; unreachable: number; unverified: number;
 }
 export interface EscalationRow { row: FindingRow; from: Sev; became_kev: boolean }
 export interface HostDiffView {
@@ -83,7 +84,8 @@ export type ScanEvent =
   | { type: 'nuclei_finished'; tier: string; findings: number; requests: number; blocked: number; completed: boolean }
   | { type: 'nuclei_skipped'; reason: string }
   | { type: 'saved'; scan_id: number }
-  | { type: 'finished'; findings: number; critical: number; high: number; stopped: boolean };
+  | { type: 'finished'; findings: number; critical: number; high: number; stopped: boolean }
+  | { type: 'request'; method: string; host: string; path: string; check: string; outcome: string };
 
 export interface ScanResultView {
   scan_id: number | null; counts: SeverityCounts; new: number; resolved: number; escalated: number;
@@ -91,16 +93,23 @@ export interface ScanResultView {
 }
 export type ScanDone = { ok: ScanResultView } | { error: string };
 
-export type ReconTool = 'dns' | 'http' | 'files' | 'methods';
-export interface DnsRecon { addresses: string[]; cname: string[]; ns: string[]; mx: string[]; txt: string[]; caa: string[]; soa: string[]; spf: string | null; dmarc: string | null; errors: string[] }
+export type ReconTool = 'dns' | 'http' | 'tls' | 'headers' | 'page' | 'files' | 'methods';
+export interface DnsRecon { addresses: string[]; cname: string[]; ns: string[]; mx: string[]; txt: string[]; caa: string[]; soa: string[]; spf: string | null; dmarc: string | null; mta_sts: string | null; tls_rpt: string | null; bimi: string | null; errors: string[] }
 export interface Hop { url: string; status: number; location: string | null; note: string | null }
 export interface HttpRecon {
   chain: Hop[]; final_url: string | null; status: number | null; title: string | null; server: string | null; powered_by: string | null;
-  content_type: string | null; technologies: string[]; cookies: string[]; security_headers: string[]; errors: string[];
+  content_type: string | null; technologies: string[]; cookies: string[]; security_headers: string[]; edge: string[]; cookie_flags: CookieInfo[]; errors: string[];
 }
 export interface FileRecon { path: string; found: boolean; status: number | null; summary: string[] }
 export interface MethodsRecon { allow: string[]; risky: string[]; errors: string[] }
-export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; files: FileRecon[]; methods: MethodsRecon | null; stopped: boolean }
+export interface CookieInfo { name: string; secure: boolean; http_only: boolean; same_site: string | null; persistent: boolean; domain: string | null }
+export interface TlsRecon { subject: string; issuer: string; sans: string[]; not_before: string; not_after: string; days_left: number; self_signed: boolean; name_match: boolean; signature: string; key: string; serial: string; warnings: string[]; errors: string[] }
+export interface HeaderCheck { name: string; status: 'good' | 'weak' | 'missing' | 'info'; value: string | null; note: string }
+export interface HeadersRecon { grade: string; checks: HeaderCheck[] }
+export interface FormInfo { action: string; method: string; inputs: number; password: boolean; file_upload: boolean }
+export interface ScriptInfo { src: string; third_party: boolean; integrity: boolean }
+export interface PageRecon { forms: FormInfo[]; scripts: ScriptInfo[]; inline_scripts: number; iframes: string[]; internal_paths: string[]; internal_links: number; external_hosts: string[]; notes: string[] }
+export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; tls: TlsRecon | null; headers: HeadersRecon | null; page: PageRecon | null; files: FileRecon[]; methods: MethodsRecon | null; stopped: boolean }
 
 export interface AddTargetResult { host: string; scheme: 'http' | 'https'; added: boolean; scope_path: string; needs_ownership_proof: boolean }
 

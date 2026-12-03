@@ -1,221 +1,212 @@
+// Browser checks for the VulnPilot UI against the mock bridge.
+// Run: npm run build && npx vite preview --port 4173 &  then  node e2e/ui.e2e.cjs   (needs Playwright)
 const { chromium } = require('playwright');
 const assert = require('assert');
-let fails = [];
-const t = async (name, fn) => { try { await fn(); console.log('ok  ', name); } catch (e) { fails.push(name); console.log('FAIL', name, '\n    ', e.message.split('\n')[0], (e.stack.match(/e2e.*\d+:\d+/)||[''])[0]); } };
+const URL = process.env.VP_URL || 'http://localhost:4173/';
+const fails = [];
+const t = async (name, fn) => {
+  try { await fn(); console.log('ok  ', name); }
+  catch (e) { fails.push(name); console.log('FAIL', name, '\n    ', e.message.split('\n')[0], (e.stack.match(/e2e.*\d+:\d+/) || [''])[0]); }
+};
+
 (async () => {
   const b = await chromium.launch();
-  const ctx = await b.newContext({ viewport: { width: 1280, height: 860 } });
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
   const p = await ctx.newPage();
   const errs = [];
-  p.on('console', m => m.type() === 'error' && errs.push(m.text()));
-  p.on('pageerror', e => errs.push(String(e)));
-  await p.goto('http://localhost:4173/');
-  const rows = () => p.locator('tbody tr').count();
-  const tabOn = () => p.locator('.tab.on').innerText();
+  p.on('console', (m) => m.type() === 'error' && errs.push(m.text()));
+  p.on('pageerror', (e) => errs.push(String(e)));
+  await p.goto(URL);
+  const tab = () => p.locator('.navlink.on').innerText();
+  const rows = () => p.locator('main tbody tr').count();
+  const main = () => p.locator('main').innerText();
+  const overflow = () => p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  const names = ['Overview', 'Targets', 'Scan', 'Findings', 'Packages', 'KEV feed', 'History', 'Recon'];
 
   await t('keys 1-8 switch screens', async () => {
-    const names = ['overview','targets','scan','findings','packages','kev','history','recon'];
-    for (const [i, n] of names.entries()) { await p.keyboard.press(String(i+1)); assert((await tabOn()).includes(n), `${i+1} -> ${n}`); }
+    for (const [i, n] of names.entries()) { await p.keyboard.press(String(i + 1)); assert((await tab()).includes(n), `${i + 1} -> ${n}`); }
   });
-  await t('every screen renders content and no horizontal overflow', async () => {
-    for (let i = 1; i <= 8; i++) {
-      await p.keyboard.press(String(i)); await p.waitForTimeout(250);
-      const ov = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-      assert(ov <= 0, `overflow ${ov}px on screen ${i}`);
-      assert((await p.locator('main').innerText()).length > 20, `screen ${i} empty`);
+  await t('every screen renders and has no sideways scroll (1440 and 1000 px)', async () => {
+    for (const w of [1440, 1000]) {
+      await p.setViewportSize({ width: w, height: 900 });
+      for (let i = 1; i <= 8; i++) {
+        await p.keyboard.press(String(i)); await p.waitForTimeout(250);
+        assert((await main()).length > 40, `screen ${i} empty at ${w}`);
+        assert((await overflow()) <= 0, `overflow on screen ${i} at ${w}px`);
+      }
     }
+    await p.setViewportSize({ width: 1440, height: 900 });
   });
-  await t('findings: severity chip, KEV only, search, clear', async () => {
-    await p.keyboard.press('4'); await p.waitForTimeout(300);
-    const all = await rows(); assert.equal(all, 10);
-    await p.click('button.chip:has-text("high")'); assert.equal(await rows(), 3);
-    await p.click('button.chip:has-text("high")'); assert.equal(await rows(), 10);
-    await p.click('button.chip:has-text("KEV only")'); assert.equal(await rows(), 2);
-    await p.click('button.chip:has-text("KEV only")');
-    await p.fill('input[aria-label="Search findings"]', 'lodash'); assert.equal(await rows(), 1);
-    await p.fill('input[aria-label="Search findings"]', 'zzzz'); assert(await p.locator('text=no findings match').count() === 1);
-    await p.fill('input[aria-label="Search findings"]', '');
+  await t('overview: website row opens that site\'s findings', async () => {
+    await p.keyboard.press('1'); await p.waitForTimeout(300);
+    await p.click('main tbody tr:has-text("app.example.com")'); await p.waitForTimeout(300);
+    assert((await tab()).includes('Findings'));
+    assert.equal(await p.locator('main h1').first().innerText(), 'app.example.com');
   });
-  await t('findings: sort by score toggles order, then resets', async () => {
-    const firstScore = async () => (await p.locator('tbody tr').first().locator('td').nth(1).innerText());
-    const base = await firstScore();
-    await p.click('th button:has-text("AGE")'); const a = await p.locator('tbody tr').first().locator('td').nth(4).innerText();
-    assert.equal(a, '80d', 'age desc first');
-    await p.click('th button:has-text("AGE")'); assert.equal(await p.locator('tbody tr').first().locator('td').nth(4).innerText(), '1d');
-    await p.click('th button:has-text("AGE")'); assert.equal(await firstScore(), base, 'back to server order');
+  await t('findings are per website; "All websites" shows everything', async () => {
+    const appRows = await rows();
+    assert(appRows > 0);
+    for (const tx of await p.locator('main tbody td:nth-child(4)').allInnerTexts()) assert(tx.startsWith('/'), `per-site rows show paths, got ${tx}`);
+    await p.click('.item:has-text("All websites")'); await p.waitForTimeout(250);
+    assert((await rows()) > appRows, 'all websites shows more');
+    await p.click('.item:has-text("staging.example.com")'); await p.waitForTimeout(250);
+    assert.equal(await rows(), 1);
+    assert((await main()).includes('Apache httpd 2.4.49'));
   });
-  await t('"/" focuses search; Escape blurs; digits typed in search do not switch tabs', async () => {
-    await p.keyboard.press('1'); await p.keyboard.press('/'); await p.waitForTimeout(150);
-    assert((await tabOn()).includes('findings'));
-    assert(await p.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Search findings'));
-    await p.keyboard.type('4s5'); assert((await tabOn()).includes('findings'));
-    await p.keyboard.press('Escape'); await p.fill('input[aria-label="Search findings"]', '');
+  await t('findings: severity chip, search, sorting, arrow keys', async () => {
+    await p.click('.item:has-text("All websites")'); await p.waitForTimeout(200);
+    const total = await rows();
+    await p.click('button.chip:has-text("high")'); assert((await rows()) < total);
+    await p.click('button.chip:has-text("high")'); assert.equal(await rows(), total);
+    await p.fill('[aria-label="Search findings"]', 'lodash'); assert.equal(await rows(), 1);
+    await p.fill('[aria-label="Search findings"]', ''); assert.equal(await rows(), total);
+    await p.click('th button:has-text("Age")');
+    const ages = (await p.locator('main tbody td:last-child').allInnerTexts()).map((x) => parseInt(x, 10));
+    assert.deepEqual(ages, [...ages].sort((a, b) => b - a), 'age descending');
+    await p.click('th button:has-text("Age")'); await p.click('th button:has-text("Age")');
+    const first = await p.locator('main tbody tr.sel').innerText();
+    await p.locator('[role=grid]').focus(); await p.keyboard.press('ArrowDown'); await p.waitForTimeout(150);
+    assert.notEqual(await p.locator('main tbody tr.sel').innerText(), first, 'arrow key moves the selection');
   });
-  await t('finding detail shows evidence and hostile text is inert', async () => {
-    await p.click('tbody tr:nth-child(8)'); await p.waitForTimeout(300);
-    assert((await p.locator('main').innerText()).includes('<script>alert("xss")</script>'));
+  await t('findings: detail shows score breakdown; hostile text stays text', async () => {
+    await p.click('.item:has-text("blog.example.com")'); await p.waitForTimeout(400);
+    const d = await p.locator('[aria-label="Finding detail"]').innerText();
+    assert(d.includes('severity ×') && d.includes('exploit'), 'score breakdown');
+    assert(d.includes('<script>alert("xss")</script>'));
     assert.equal(await p.locator('main script, main img, main iframe').count(), 0);
   });
-  await t('overview row click opens that finding', async () => {
-    await p.keyboard.press('1'); await p.waitForTimeout(3500);
-    await p.click('table.t tbody tr:nth-child(3)'); await p.waitForTimeout(300);
-    assert((await tabOn()).includes('findings'));
-    assert((await p.locator('.pane:has-text("DETAIL")').innerText()).includes('environment file'));
+  await t('"/" focuses search; digits typed there do not switch screens', async () => {
+    await p.keyboard.press('Escape'); await p.keyboard.press('1'); await p.keyboard.press('/'); await p.waitForTimeout(150);
+    assert((await tab()).includes('Findings'));
+    assert(await p.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Search findings'));
+    await p.keyboard.type('45'); assert((await tab()).includes('Findings'));
+    await p.fill('[aria-label="Search findings"]', ''); await p.keyboard.press('Escape');
   });
-  await t('scan: active toggle gating, start, progress, stop', async () => {
-    await p.keyboard.press('s'); await p.waitForTimeout(300);
-    const active = p.locator('label:has-text("active checks") input');
+  await t('scan: active toggle gating, live counters, check matrix, request log, stop', async () => {
+    await p.keyboard.press('3'); await p.waitForTimeout(300);
     await p.click('button.chip:has-text("none")');
-    assert(await active.isDisabled(), 'disabled with no hosts');
-    await p.locator('label.hostrow:has-text("example.com") >> nth=0').click(); // example.com is passive only
-    assert(await active.isDisabled(), 'disabled when only passive-only hosts are picked');
-    await p.click('label.hostrow:has-text("app.example.com")');
-    assert(!(await active.isDisabled()), 'enabled once an active_ok host is picked');
+    const active = p.locator('label.chip:has-text("Active checks") input');
+    assert(await active.isDisabled(), 'no sites picked');
+    await p.click('label.chip:has-text("example.com") >> nth=0');
+    assert(await active.isDisabled(), 'only a passive-only site picked');
+    await p.click('label.chip:has-text("app.example.com")');
+    assert(!(await active.isDisabled()), 'an active-ok site enables it');
     await p.click('button.chip:has-text("all")');
-    await p.click('text=start scan'); await p.waitForTimeout(500);
-    assert(await p.locator('button:has-text("stop")').isEnabled());
-    assert(await p.locator('button:has-text("start scan")').isDisabled(), 'cannot double start');
-    await p.keyboard.press('1'); await p.waitForTimeout(100); await p.keyboard.press('3'); // progress survives tab switch
-    assert((await p.locator('.log').innerText()).includes('scanning'));
-    await p.click('button:has-text("stop")'); await p.waitForTimeout(500);
-    assert((await p.locator('main').innerText()).includes('stopped'));
-    assert(await p.locator('button:has-text("start scan")').isEnabled());
+    await p.click('text=Start scan'); await p.waitForTimeout(1800);
+    assert(Number(await p.locator('.stat:has-text("Requests") .v').innerText()) > 0, 'requests counted');
+    assert((await p.locator('[role=log]').innerText()).includes('GET'), 'request log lines');
+    assert(await p.locator('main tbody td:has-text("✓")').count() > 0, 'matrix cells');
+    assert((await p.locator('.navlink.on').innerText()).includes('live'));
+    await p.keyboard.press('1'); await p.keyboard.press('3'); // the live view survives switching screens
+    assert((await p.locator('[role=log]').innerText()).includes('GET'));
+    await p.click('text=Stop scan'); await p.waitForTimeout(400);
+    assert((await main()).includes('stopped'));
   });
-  await t('scan completes and offers report/findings', async () => {
-    await p.click('text=start scan'); await p.waitForFunction(() => document.body.innerText.includes('✓ finished'), null, { timeout: 30000 });
-    assert(await p.locator('button:has-text("open HTML report")').count() === 1);
+  await t('scan: completes with a summary and a blocked off-scope redirect counted', async () => {
+    await p.click('text=Start scan');
+    await p.waitForFunction(() => document.querySelector('main')?.textContent?.includes('View findings'), null, { timeout: 30000 });
+    assert(Number(await p.locator('.stat:has-text("Blocked") .v').innerText()) >= 1);
+    assert((await p.locator('[role=log]').innerText()).includes('BLOCKED'));
   });
-  await t('history: pick scan shows diff incl. not-assessed warning', async () => {
-    await p.keyboard.press('7'); await p.waitForTimeout(300);
-    await p.click('tbody tr:nth-child(1)'); await p.waitForTimeout(300);
-    const txt = await p.locator('main').innerText();
-    assert(txt.includes('not assessed this time') && txt.includes('CORS reflects'));
-  });
-  await t('packages, kev, targets render data', async () => {
-    await p.keyboard.press('5'); await p.waitForTimeout(300); assert((await p.locator('main').innerText()).includes('facade/ignition'));
-    await p.keyboard.press('6'); await p.waitForTimeout(300); assert((await p.locator('main').innerText()).includes('CVE-2021-41773'));
-    await p.keyboard.press('2'); await p.waitForTimeout(300); assert((await p.locator('main').innerText()).includes('wiki.internal.example.com'));
-  });
-  await t('targets: ownership record can be shown', async () => {
-    await p.click('button.link:has-text("record") >> nth=0'); await p.waitForTimeout(300);
-    assert((await p.locator('main').innerText()).includes('_vulnpilot-verify'));
-    await p.click('text=check DNS now'); await p.waitForTimeout(800);
-    assert((await p.locator('main').innerText()).toLowerCase().includes('no record found'));
-  });
-  await t('recon: tools selectable, run, results, unchecking all disables run', async () => {
+  await t('recon: all seven tools render; tool toggles; site switch', async () => {
     await p.keyboard.press('8'); await p.waitForTimeout(300);
-    await p.click('label.chip:has-text("dns")'); await p.click('label.chip:has-text("methods")');
-    await p.click('text=run recon'); await p.waitForTimeout(1500);
-    const txt = await p.locator('main').innerText();
-    assert(!txt.includes('DNS\n') || true); assert(txt.includes('WELL-KNOWN FILES') && txt.includes('HTTP') && !txt.includes('HTTP METHODS'));
-    await p.click('label.chip:has-text("http")'); await p.click('label.chip:has-text("files")');
-    assert(await p.locator('button:has-text("run recon")').isDisabled());
+    await p.click('text=Run recon'); await p.waitForTimeout(1200);
+    const txt = await main();
+    for (const s of ['DNS', 'Mail security', 'HTTP', 'Cookies', 'TLS certificate', 'Security headers', 'Page map', 'Well-known files']) assert(txt.includes(s), `missing ${s}`);
+    assert(txt.includes('grade'));
+    for (const tl of ['DNS', 'HTTP', 'TLS', 'Headers', 'Page', 'Files', 'Methods']) await p.click(`label.chip:has-text("${tl}")`);
+    assert(await p.locator('button:has-text("Run again")').isDisabled(), 'no tool selected');
+    await p.click('.item:has-text("app.example.com")'); await p.waitForTimeout(200);
+    assert((await p.locator('main h1').innerText()).includes('app.example.com'));
+    assert((await main()).includes('Choose the tools'), 'a new site starts empty');
   });
-  await t('add site: n opens dialog, validates, needs consent, adds host, scan-now selects it', async () => {
-    await p.keyboard.press('2'); await p.waitForTimeout(600);
+  await t('history: chart bars have height, selecting a run shows what changed', async () => {
+    await p.keyboard.press('7'); await p.waitForTimeout(400);
+    const hs = await p.$$eval('main section[aria-labelledby=tl] button span span', (els) => els.map((e) => e.getBoundingClientRect().height));
+    assert(hs.some((h) => h > 4), 'stacked bars are drawn');
+    await p.click('main tbody tr:nth-child(1)'); await p.waitForTimeout(300);
+    const d = await p.locator('[aria-label="What changed"]').innerText();
+    assert(d.includes('CORS reflects') && d.includes('not assessed'));
+    await p.click('button.chip:has-text("audits")'); await p.waitForTimeout(150);
+    for (const tx of await p.locator('main tbody td:nth-child(3)').allInnerTexts()) assert.equal(tx, 'audit');
+    await p.click('button.chip:has-text("all") >> nth=0');
+  });
+  await t('kev and packages render and filter', async () => {
+    await p.keyboard.press('6'); await p.waitForTimeout(300);
+    assert((await main()).includes('Affects you'));
+    await p.fill('[aria-label="Filter catalog"]', 'mitel'); await p.waitForTimeout(150);
+    assert((await main()).includes('MiCollab'));
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('5'); await p.waitForTimeout(300);
+    const before = await rows();
+    await p.click('button.chip:has-text("outdated")'); await p.waitForTimeout(100);
+    assert((await rows()) < before);
+    await p.click('button.chip:has-text("outdated")');
+  });
+  await t('add site: validates, needs consent, adds, reports duplicates', async () => {
+    await p.keyboard.press('2'); await p.waitForTimeout(400);
     const before = await rows();
     await p.keyboard.press('n'); await p.waitForTimeout(200);
-    assert(await p.locator('[role=dialog]').isVisible());
-    assert(await p.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Website address'), 'input focused');
-    const add = p.locator('button:has-text("add site") >> nth=-1');
-    await p.keyboard.type('shop.example.org');
-    assert(await add.isDisabled(), 'disabled without consent');
+    assert(await p.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Website address'));
+    const add = p.locator('[role=dialog] button:has-text("Add site")');
+    await p.keyboard.type('shop.example.org'); assert(await add.isDisabled(), 'consent required');
     await p.locator('[role=dialog] input[type=checkbox]').first().check();
-    await p.fill('[aria-label="Website address"]', 'ftp://bad.example.org'); await add.click(); await p.waitForTimeout(400);
+    await p.fill('[aria-label="Website address"]', 'ftp://bad.example.org'); await add.click(); await p.waitForTimeout(300);
     assert((await p.locator('[role=alert]').innerText()).includes('only http and https'));
-    await p.fill('[aria-label="Website address"]', 'https://Shop.Example.org/cart?x=1'); await p.keyboard.press('Enter'); await p.waitForTimeout(500);
-    assert((await p.locator('[role=dialog]').innerText()).includes('added'));
-    assert((await p.locator('[role=dialog]').innerText()).includes('https://shop.example.org'));
-    await p.click('[role=dialog] button:has-text("done")'); await p.waitForTimeout(400);
-    assert.equal(await rows(), before + 1, `targets list reloaded (before ${before})`);
-    // adding it again reports "already in scope"
-    await p.keyboard.press('a'); await p.waitForTimeout(200);
-    await p.locator('[role=dialog] input[type=checkbox]').first().check(); await p.fill('[aria-label="Website address"]', 'shop.example.org'); await p.keyboard.press('Enter'); await p.waitForTimeout(400);
-    assert((await p.locator('[role=dialog]').innerText()).includes('already in scope'));
-    await p.keyboard.press('Escape'); await p.waitForTimeout(200);
-    assert.equal(await p.locator('[role=dialog]').count(), 0, 'Escape closes');
-    // shortcuts are inert while a dialog is open, and Ctrl+N works from anywhere
-    await p.keyboard.press('Control+n'); await p.waitForTimeout(150); await p.keyboard.press('3');
-    assert((await tabOn()).includes('targets'), 'digits do nothing under the dialog'); await p.keyboard.press('Escape');
-    // scan now: the new host is preselected on the scan screen
-    await p.click('header >> text=add site'); await p.locator('[role=dialog] input[type=checkbox]').first().check();
-    await p.fill('[aria-label="Website address"]', 'new.example.org'); await p.keyboard.press('Enter'); await p.waitForTimeout(400);
-    await p.click('[role=dialog] button:has-text("scan now")'); await p.waitForTimeout(600);
-    assert((await tabOn()).includes('scan'));
-    assert((await p.locator('.log').innerText()).includes('new.example.org') || (await p.locator('main').innerText()).includes('new.example.org'));
-    await p.click('button:has-text("stop")'); await p.waitForTimeout(400);
+    await p.fill('[aria-label="Website address"]', 'https://Shop.Example.org/cart?x=1'); await p.keyboard.press('Enter'); await p.waitForTimeout(400);
+    assert((await p.locator('[role=dialog]').innerText()).includes('Added'));
+    await p.click('[role=dialog] button:has-text("Done")'); await p.waitForTimeout(400);
+    assert.equal(await rows(), before + 1);
+    await p.keyboard.press('a'); await p.locator('[role=dialog] input[type=checkbox]').first().check();
+    await p.fill('[aria-label="Website address"]', 'shop.example.org'); await p.keyboard.press('Enter'); await p.waitForTimeout(300);
+    assert((await p.locator('[role=dialog]').innerText()).includes('Already in scope'));
+    await p.keyboard.press('Escape'); await p.waitForTimeout(150);
+    assert.equal(await p.locator('[role=dialog]').count(), 0);
   });
-  await t('themes: t opens a popup (no swatches in the header), arrows preview, Esc reverts, Enter keeps and persists', async () => {
-    assert.equal(await p.locator('.swatch').count(), 0, 'swatches removed from the header');
+  await t('theme picker: preview, Esc restores, pick persists, four distinct looks', async () => {
     const th = () => p.evaluate(() => document.documentElement.dataset.theme);
     const bg = () => p.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    await p.keyboard.press('1'); await p.waitForTimeout(200);
-    const start = await th(); const startBg = await bg();
-    await p.keyboard.press('t'); await p.waitForTimeout(200);
-    assert(await p.locator('[role=dialog]:has-text("choose a theme")').isVisible());
+    await p.keyboard.press('t'); await p.waitForTimeout(150);
     assert.equal(await p.locator('[role=option]').count(), 4);
-    await p.keyboard.press('3'); // digits pick inside the popup, they do not switch screens
-    await p.waitForTimeout(200);
-    assert.equal(await p.locator('[role=dialog]').count(), 0, 'picking closes the popup');
-    assert((await tabOn()).includes('overview'));
-    assert.equal(await th(), 'midnight');
-    // arrow preview then Esc restores
-    await p.keyboard.press('t'); await p.waitForTimeout(150);
-    await p.keyboard.press('ArrowDown'); await p.waitForTimeout(100);
-    assert.equal(await th(), 'paper', 'previewed');
-    const paperBg = await bg(); assert.notEqual(paperBg, startBg);
-    await p.keyboard.press('Escape'); await p.waitForTimeout(150);
-    assert.equal(await th(), 'midnight', 'Esc restores');
-    // click an option keeps and persists across reload
-    await p.keyboard.press('t'); await p.waitForTimeout(150);
-    await p.click('[role=option]:has-text("amber")'); await p.waitForTimeout(150);
-    assert.equal(await th(), 'amber');
-    await p.reload(); await p.waitForTimeout(300);
-    assert.equal(await th(), 'amber', 'persisted');
-    // four distinct looks
+    await p.keyboard.press('ArrowDown'); assert.equal(await th(), 'midnight');
+    await p.keyboard.press('Escape'); assert.equal(await th(), 'graphite');
     const seen = new Set();
-    for (const k of ['1','2','3','4']) { await p.keyboard.press('t'); await p.waitForTimeout(100); await p.keyboard.press(k); await p.waitForTimeout(100); seen.add(await bg()); }
+    for (const k of ['1', '2', '3', '4']) { await p.keyboard.press('t'); await p.waitForTimeout(80); await p.keyboard.press(k); await p.waitForTimeout(80); seen.add(await bg()); }
     assert.equal(seen.size, 4);
+    await p.reload(); await p.waitForTimeout(300); assert.equal(await th(), 'paper', 'persisted');
     await p.keyboard.press('t'); await p.keyboard.press('1');
-    assert.equal(await th(), start);
   });
-  await t('tor: o opens the panel, turning on connects, badge shows, external validation, turn off', async () => {
-    await p.keyboard.press('1'); await p.waitForTimeout(200);
-    assert.equal(await p.locator('.torbadge').count(), 0, 'no badge while off');
-    await p.keyboard.press('o'); await p.waitForTimeout(250);
-    assert(await p.locator('[role=dialog]:has-text("tor mode")').isVisible());
-    await p.click('[role=dialog] button:has-text("turn on")'); await p.waitForTimeout(500);
-    assert(/starting|connecting/.test(await p.locator('[role=dialog]').innerText()), 'shows connecting');
-    await p.waitForFunction(() => document.querySelector('[role=dialog]')?.textContent?.includes('All traffic goes through Tor'), null, { timeout: 15000 });
-    await p.keyboard.press('Escape'); await p.waitForTimeout(200);
-    assert((await p.locator('.torbadge').innerText()).includes('tor on'));
-    // shortcuts are inert under the panel; turning off removes the badge
-    await p.keyboard.press('o'); await p.waitForTimeout(200); await p.keyboard.press('4');
-    assert((await tabOn()).includes('overview'));
-    await p.click('[role=dialog] button:has-text("turn off")'); await p.waitForTimeout(300);
-    await p.keyboard.press('Escape'); await p.waitForTimeout(200);
-    assert.equal(await p.locator('.torbadge').count(), 0);
-    // external mode: a non-loopback address is refused
+  await t('tor: panel connects, sidebar shows it, external must be loopback, off again', async () => {
     await p.keyboard.press('o'); await p.waitForTimeout(200);
-    await p.click('[role=dialog] label:has-text("my own Tor")');
-    await p.fill('[aria-label="Tor SOCKS address"]', '10.0.0.5:9050');
-    await p.click('[role=dialog] button:has-text("turn on")'); await p.waitForTimeout(400);
-    assert((await p.locator('[role=dialog]').innerText()).includes('must be on this machine'));
-    assert((await p.locator('.torbadge').innerText()).includes('blocked'));
-    await p.fill('[aria-label="Tor SOCKS address"]', '127.0.0.1:9050').catch(() => {});
-    await p.click('[role=dialog] button:has-text("turn off")'); await p.waitForTimeout(300);
+    await p.click('[role=dialog] button:has-text("Turn on")');
+    await p.waitForFunction(() => document.querySelector('[role=dialog]')?.textContent?.includes('All traffic goes through Tor'), null, { timeout: 15000 });
     await p.keyboard.press('Escape');
+    assert((await p.locator('.side').innerText()).includes('Tor connected'));
+    await p.keyboard.press('o'); await p.click('[role=dialog] button:has-text("Turn off")'); await p.waitForTimeout(200);
+    await p.click('[role=dialog] label:has-text("My own Tor")');
+    await p.fill('[aria-label="Tor SOCKS address"]', '10.0.0.5:9050');
+    await p.click('[role=dialog] button:has-text("Turn on")'); await p.waitForTimeout(300);
+    assert((await p.locator('[role=dialog]').innerText()).includes('must be on this machine'));
+    assert((await p.locator('.side').innerText()).includes('blocked'));
+    await p.click('[role=dialog] button:has-text("Turn off")'); await p.keyboard.press('Escape');
   });
-  await t('narrow window (900px) has no horizontal overflow on busiest screens', async () => {
-    await p.setViewportSize({ width: 900, height: 800 });
-    for (const k of ['1','4','8','7']) { await p.keyboard.press(k); await p.waitForTimeout(300);
-      const ov = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth); assert(ov <= 0, `overflow ${ov} on ${k}`); }
+  await t('command palette: ⌘K, type, Enter runs it', async () => {
+    await p.keyboard.press('Control+k'); await p.waitForTimeout(200);
+    await p.keyboard.type('recon · app'); await p.keyboard.press('Enter'); await p.waitForTimeout(300);
+    assert((await tab()).includes('Recon'));
+    assert((await p.locator('main h1').innerText()).includes('app.example.com'));
   });
-  await t('reduced motion removes animations', async () => {
-    const q = await ctx.newPage(); await q.emulateMedia({ reducedMotion: 'reduce' }); await q.goto('http://localhost:4173/');
-    await q.waitForTimeout(500);
-    assert.equal(await q.evaluate(() => getComputedStyle(document.querySelector('.sweep')).display), 'none');
-    assert.equal(await q.evaluate(() => getComputedStyle(document.querySelector('.pane')).animationName), 'none');
+  await t('shortcuts: inert under a dialog, alive after clicking a checkbox', async () => {
+    await p.keyboard.press('n'); await p.waitForTimeout(150); await p.keyboard.press('3');
+    assert((await tab()).includes('Recon'), 'digits do nothing under a dialog');
+    await p.keyboard.press('Escape');
+    await p.keyboard.press('3'); await p.click('label.chip:has-text("Nuclei") input'); await p.keyboard.press('1');
+    assert((await tab()).includes('Overview'), 'a focused checkbox does not swallow shortcuts');
+  });
+  await t('reduced motion is respected', async () => {
+    const q = await ctx.newPage(); await q.emulateMedia({ reducedMotion: 'reduce' }); await q.goto(URL); await q.waitForTimeout(300);
+    assert.equal(await q.evaluate(() => getComputedStyle(document.querySelector('.bar > span') ?? document.body).transitionDuration), '0s');
+    await q.close();
   });
   await t('no console errors', async () => assert.deepEqual(errs, []));
   await b.close();

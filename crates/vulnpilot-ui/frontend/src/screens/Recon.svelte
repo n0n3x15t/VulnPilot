@@ -1,106 +1,194 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { app } from '../lib/app.svelte';
+  import { buildSites } from '../lib/sites';
   import type { ReconReport, ReconTool, TargetRow } from '../lib/types';
-  import Cmd from '../components/Cmd.svelte';
-  import Pane from '../components/Pane.svelte';
-  import Empty from '../components/Empty.svelte';
+  import SiteList from '../components/SiteList.svelte';
 
   const TOOLS: { id: ReconTool; label: string; hint: string }[] = [
-    { id: 'dns', label: 'dns', hint: 'A/AAAA, CNAME, NS, MX, TXT, CAA, SOA, SPF, DMARC' },
-    { id: 'http', label: 'http', hint: 'home page, redirect chain, headers, tech, cookie names' },
-    { id: 'files', label: 'files', hint: 'robots.txt, sitemap.xml, security.txt' },
-    { id: 'methods', label: 'methods', hint: 'one OPTIONS request (advertised methods are listed, never tested)' },
+    { id: 'dns', label: 'DNS', hint: 'A/AAAA, CNAME, NS, MX, TXT, CAA, SOA, SPF, DMARC, MTA-STS, TLS-RPT, BIMI' },
+    { id: 'http', label: 'HTTP', hint: 'redirect chain, server, technology, CDN/WAF, cookies' },
+    { id: 'tls', label: 'TLS', hint: 'certificate: issuer, names covered, expiry, key' },
+    { id: 'headers', label: 'Headers', hint: 'security headers graded A to F' },
+    { id: 'page', label: 'Page', hint: 'forms, scripts, third parties, links (listed, never fetched)' },
+    { id: 'files', label: 'Files', hint: 'robots.txt, sitemap.xml, security.txt, humans.txt, openid-configuration' },
+    { id: 'methods', label: 'Methods', hint: 'one OPTIONS request; advertised methods are never tried' },
   ];
 
   let targets = $state<TargetRow[]>([]);
-  let host = $state('');
-  let picked = $state<Record<ReconTool, boolean>>({ dns: true, http: true, files: true, methods: true });
+  let picked = $state<Record<ReconTool, boolean>>({ dns: true, http: true, tls: true, headers: true, page: true, files: true, methods: true });
   let busy = $state(false);
-  let report = $state<ReconReport | null>(null);
+  let reports = $state<Record<string, { r: ReconReport; at: string; ms: number }>>({});
   let error = $state<string | null>(null);
 
-  $effect(() => {
-    app.version;
-    api.targets().then((t) => { targets = t; if (app.reconHost) { host = app.reconHost; app.reconHost = null; } else if (!host && t.length) host = t[0].host; }).catch((e) => (error = String(e)));
-  });
+  $effect(() => { app.version; api.targets().then((t) => (targets = t)).catch((e) => (error = String(e))); });
+  const sites = $derived(buildSites(targets, []));
+  const host = $derived(app.reconSite && targets.some((t) => t.host === app.reconSite) ? app.reconSite : targets[0]?.host ?? null);
+  const current = $derived(host ? reports[host] ?? null : null);
+  const r = $derived(current?.r ?? null);
+  const any = $derived(TOOLS.some((t) => picked[t.id]));
 
   async function run() {
-    busy = true; error = null; report = null;
-    try { report = await api.runRecon(host, TOOLS.filter((t) => picked[t.id]).map((t) => t.id)); }
-    catch (e) { error = String(e); }
+    if (!host) return;
+    busy = true; error = null;
+    const t0 = performance.now();
+    try {
+      const res = await api.runRecon(host, TOOLS.filter((t) => picked[t.id]).map((t) => t.id));
+      reports = { ...reports, [host]: { r: res, at: new Date().toTimeString().slice(0, 5), ms: Math.round(performance.now() - t0) } };
+    } catch (e) { error = String(e); }
     finally { busy = false; }
   }
-  const any = $derived(TOOLS.some((t) => picked[t.id]));
+  const gradeCls = (g: string) => (g === 'A' || g === 'B' ? 't-good' : g === 'C' ? 't-warn' : 't-bad');
+  const statusCls = (s: string) => (s === 'good' ? 't-good' : s === 'missing' ? 't-bad' : s === 'weak' ? 't-warn' : 't-mute');
+  const dnsRows = $derived(r?.dns ? ([
+    ['A / AAAA', r.dns.addresses.join(' · ')], ['CNAME', r.dns.cname.join(' · ')], ['NS', r.dns.ns.join(' · ')], ['MX', r.dns.mx.join(' · ')],
+    ['CAA', r.dns.caa.join(' · ')], ['SOA', r.dns.soa.join(' ')], ['TXT', r.dns.txt.join('\n')],
+  ] as [string, string][]) : []);
+  const mail = $derived(r?.dns ? ([
+    ['SPF', r.dns.spf, r.dns.spf ? (r.dns.spf.includes('-all') ? 'strict' : r.dns.spf.includes('~all') ? 'soft fail' : 'permissive') : 'missing: anyone can send as this domain'],
+    ['DMARC', r.dns.dmarc, r.dns.dmarc ? (/p=reject/i.test(r.dns.dmarc) ? 'enforced (reject)' : /p=quarantine/i.test(r.dns.dmarc) ? 'enforced (quarantine)' : 'monitor only') : 'missing'],
+    ['MTA-STS', r.dns.mta_sts, r.dns.mta_sts ? 'published' : 'not published'],
+    ['TLS-RPT', r.dns.tls_rpt, r.dns.tls_rpt ? 'published' : 'not published'],
+    ['BIMI', r.dns.bimi, r.dns.bimi ? 'published' : 'not published'],
+  ] as [string, string | null, string][]) : []);
+  const mailCls = (note: string) => (/missing/.test(note) ? 't-bad' : /monitor|soft|permissive|not published/.test(note) ? 't-warn' : 't-good');
 </script>
 
-<Cmd text="vulnpilot-cli recon --host …" />
+<div class="split" style="flex:1">
+  <aside class="pane rail" aria-label="Websites">
+    <div class="ph" style="background:var(--panel);min-height:52px"><h2>Websites</h2><span class="hint">last recon</span></div>
+    <SiteList {sites} selected={host ?? ''} showAll={false} onpick={(id) => (app.reconSite = id)} sub={(s) => (reports[s.id] ? `recon at ${reports[s.id].at}` : s.target?.exposure === 'internal' && app.tor?.enabled ? 'internal: not reachable over Tor' : 'not run yet')} />
+  </aside>
 
-<div class="hint">Read-only information gathering. Same scope check, ownership gate, rate limit and audit log as a scan. No brute-forcing, port scanning or third-party lookups.</div>
+  <div class="pane grow" style="flex:999 1 700px">
+    <div class="top">
+      <h1><span class="t-mute" style="font-weight:500">Recon ·</span> <span class="mono">{host ?? 'no website'}</span></h1>
+      {#if current}<span class="meta">ran {current.at} · {(current.ms / 1000).toFixed(1)}s{r?.stopped ? ' · stopped early' : ''}</span>{/if}
+      <div class="right">
+        <div class="chips" role="group" aria-label="Tools">
+          {#each TOOLS as t (t.id)}<label class="chip" class:on={picked[t.id]} title={t.hint}><input type="checkbox" bind:checked={picked[t.id]} disabled={busy} style="margin:0" />{t.label}</label>{/each}
+        </div>
+        <button class="btn primary" onclick={run} disabled={busy || !host || !any}>{busy ? 'Running…' : current ? 'Run again' : 'Run recon'}</button>
+      </div>
+    </div>
+    <div class="t-mute" style="padding:8px 16px;border-bottom:1px solid var(--line);font-size:12px">Read-only. Same scope check, ownership gate, rate limit and audit log as a scan. One request to the home page feeds HTTP, TLS, Headers and Page. Names and paths it finds are listed, never contacted.</div>
 
-<Pane title="RECON TOOLS" grow="1 1 auto">
-  <div class="chips" style="margin-bottom:10px">
-    <select bind:value={host} aria-label="Host" style="background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:5px 8px" disabled={busy}>
-      {#each targets as t (t.host)}<option value={t.host}>{t.host}</option>{/each}
-    </select>
-    <button class="btn" onclick={run} disabled={busy || !host || !any}>{busy ? 'running…' : '▶ run recon'}</button>
-  </div>
-  <div class="chips">
-    {#each TOOLS as t (t.id)}
-      <label class="chip" class:on={picked[t.id]} title={t.hint} style="cursor:pointer">
-        <input type="checkbox" bind:checked={picked[t.id]} disabled={busy} style="margin:0" />{t.label}
-      </label>
-    {/each}
-  </div>
-</Pane>
+    {#if error}<div class="empty err">✖ {error}</div>{/if}
+    {#if !r && !error}<div class="empty" style="padding:32px 16px">{busy ? 'Running…' : 'Choose the tools above and press Run recon.'}</div>{/if}
 
-{#if error}<Empty text={error} error />{/if}
+    {#if r}
+      <div style="flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(400px,1fr));align-content:start">
+        {#if r.dns}
+          <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="dns">
+            <div class="ph"><h2 id="dns">DNS</h2><span class="hint">{r.tools.includes('dns') && app.tor?.enabled ? 'over Tor (DNS-over-HTTPS)' : 'system resolver'}</span></div>
+            <table class="tbl" style="font-size:12px"><tbody>
+              {#each dnsRows as [k, v] (k)}<tr><th scope="row" style="position:static;width:90px;background:transparent">{k}</th><td class="mono" style="white-space:pre-line;color:var(--fg2)">{v || '–'}</td></tr>{/each}
+            </tbody></table>
+            <div class="ph" style="border-top:1px solid var(--line)"><h2>Mail security</h2></div>
+            <table class="tbl" style="font-size:12px"><tbody>
+              {#each mail as [k, v, note] (k)}<tr><th scope="row" style="position:static;width:90px;background:transparent">{k}</th><td class="mono" style="color:var(--fg2)">{v ?? '–'}</td><td class="nw {mailCls(note)}" style="text-align:right">{note}</td></tr>{/each}
+            </tbody></table>
+            {#each r.dns.errors as e}<div class="t-warn" style="padding:4px 16px;font-size:12px">{e}</div>{/each}
+          </section>
+        {/if}
 
-{#if report}
-  {@const r = report}
-  <div class="row">
-    {#if r.dns}
-      <Pane title="DNS">
-        {#each [['addresses', r.dns.addresses], ['cname', r.dns.cname], ['ns', r.dns.ns], ['mx', r.dns.mx], ['caa', r.dns.caa], ['soa', r.dns.soa], ['txt', r.dns.txt]] as [label, vals] (label)}
-          {#if (vals as string[]).length}<div class="kv" style="align-items:flex-start"><span class="dim">{label}</span><span style="text-align:right;overflow-wrap:anywhere">{#each vals as string[] as v}<div>{v}</div>{/each}</span></div>{/if}
-        {/each}
-        <div class="kv"><span class="dim">spf</span><span class={r.dns.spf ? 'g' : 'a'}>{r.dns.spf ? 'present' : 'missing'}</span></div>
-        <div class="kv"><span class="dim">dmarc</span><span class={r.dns.dmarc ? 'g' : 'a'}>{r.dns.dmarc ?? 'missing'}</span></div>
-        {#each r.dns.errors as er}<div class="hint err" style="overflow-wrap:anywhere">✖ {er}</div>{/each}
-      </Pane>
-    {/if}
-    {#if r.http}
-      <Pane title="HTTP">
-        {#each r.http.chain as h (h.url)}
-          <div style="overflow-wrap:anywhere"><span class={h.status < 300 ? 'g' : h.status < 400 ? 'b' : 'a'}>{h.status}</span> {h.url}{#if h.location}{" "}<span class="dim">→ {h.location}</span>{/if}{#if h.note}{" "}<span class="a">[{h.note}]</span>{/if}</div>
-        {/each}
-        {#each [['title', r.http.title], ['server', r.http.server], ['powered-by', r.http.powered_by], ['type', r.http.content_type]] as [k, v] (k)}
-          {#if v}<div class="kv"><span class="dim">{k}</span><span style="overflow-wrap:anywhere;text-align:right">{v}</span></div>{/if}
-        {/each}
-        {#if r.http.technologies.length}<div class="hint" style="margin-top:8px">TECHNOLOGY</div>{#each r.http.technologies as x}<div style="overflow-wrap:anywhere">{x}</div>{/each}{/if}
-        {#if r.http.cookies.length}<div class="kv"><span class="dim">cookies</span><span>{r.http.cookies.join(', ')}</span></div>{/if}
-        <div class="kv"><span class="dim">security headers</span><span class="g" style="text-align:right">{r.http.security_headers.join(', ') || 'none'}</span></div>
-        {#each r.http.errors as er}<div class="hint err" style="overflow-wrap:anywhere">✖ {er}</div>{/each}
-      </Pane>
+        {#if r.http}
+          <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="http">
+            <div class="ph"><h2 id="http">HTTP</h2><span class="hint">{r.http.chain.length} hop(s){r.http.status ? ` · final ${r.http.status}` : ''}</span></div>
+            <div class="mono" style="padding:8px 16px;font-size:12px;line-height:1.8;border-bottom:1px solid var(--line2)">
+              {#each r.http.chain as h (h.url)}<div style="overflow-wrap:anywhere"><span class={h.status < 300 ? 't-good' : h.status < 400 ? 't-info' : 't-warn'}>{h.status}</span> {h.url}{#if h.location}<span class="t-mute"> → {h.location}</span>{/if}{#if h.note}<span class="t-warn"> [{h.note}]</span>{/if}</div>{/each}
+            </div>
+            <dl class="kv" style="padding:10px 16px">
+              {#if r.http.title}<dt>Title</dt><dd>{r.http.title}</dd>{/if}
+              {#if r.http.server}<dt>Server</dt><dd class="mono">{r.http.server}</dd>{/if}
+              {#if r.http.powered_by}<dt>Powered by</dt><dd class="mono">{r.http.powered_by}</dd>{/if}
+              {#if r.http.content_type}<dt>Type</dt><dd class="mono">{r.http.content_type}</dd>{/if}
+              <dt>CDN / WAF</dt><dd>{r.http.edge.join(', ') || 'none recognised'}</dd>
+              <dt>Technology</dt><dd>{#each r.http.technologies as t}<div>{t}</div>{:else}none recognised{/each}</dd>
+            </dl>
+            {#if r.http.cookie_flags.length}
+              <div class="ph" style="border-top:1px solid var(--line)"><h2>Cookies</h2><span class="hint">names and flags only, values are never kept</span></div>
+              <table class="tbl" style="font-size:12px"><thead><tr><th>Name</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th><th>Kind</th></tr></thead><tbody>
+                {#each r.http.cookie_flags as c (c.name)}<tr><td class="mono">{c.name}</td><td class={c.secure ? 't-good' : 't-bad'}>{c.secure ? 'yes' : 'no'}</td><td class={c.http_only ? 't-good' : 't-warn'}>{c.http_only ? 'yes' : 'no'}</td><td class={c.same_site ? '' : 't-warn'}>{c.same_site ?? 'not set'}</td><td class="t-dim">{c.persistent ? 'persistent' : 'session'}</td></tr>{/each}
+              </tbody></table>
+            {/if}
+            {#each r.http.errors as e}<div class="t-warn" style="padding:4px 16px;font-size:12px">{e}</div>{/each}
+          </section>
+        {/if}
+
+        {#if r.tls}
+          <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="tls">
+            <div class="ph"><h2 id="tls">TLS certificate</h2>{#if !r.tls.errors.length}<span class="hint {r.tls.days_left < 21 ? 't-bad' : r.tls.days_left < 45 ? 't-warn' : 't-good'}">{r.tls.days_left < 0 ? `expired ${-r.tls.days_left} days ago` : `expires in ${r.tls.days_left} days`}</span>{/if}</div>
+            {#if r.tls.errors.length}{#each r.tls.errors as e}<div class="empty">{e}</div>{/each}
+            {:else}
+              <dl class="kv" style="padding:10px 16px">
+                <dt>Subject</dt><dd class="mono">{r.tls.subject}</dd>
+                <dt>Issuer</dt><dd class="mono">{r.tls.issuer}</dd>
+                <dt>Valid</dt><dd>{r.tls.not_before} → {r.tls.not_after}</dd>
+                <dt>Key</dt><dd>{r.tls.key} · {r.tls.signature}</dd>
+                <dt>Covers host</dt><dd class={r.tls.name_match ? 't-good' : 't-bad'}>{r.tls.name_match ? 'yes' : 'no'}</dd>
+                <dt>Serial</dt><dd class="mono" style="font-size:11px">{r.tls.serial}</dd>
+              </dl>
+              {#if r.tls.warnings.length}<div style="padding:0 16px 8px">{#each r.tls.warnings as w}<div class="t-warn">⚠ {w}</div>{/each}</div>{/if}
+              <div class="ph" style="border-top:1px solid var(--line)"><h2>Names on the certificate · {r.tls.sans.length}</h2><span class="hint">listed only, never contacted</span></div>
+              <div class="mono" style="padding:8px 16px;font-size:12px;display:flex;flex-wrap:wrap;gap:6px">{#each r.tls.sans as n (n)}<span class="tag mono">{n}</span>{/each}</div>
+            {/if}
+          </section>
+        {/if}
+
+        {#if r.headers}
+          <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="hdr">
+            <div class="ph"><h2 id="hdr">Security headers</h2><span class="hint">grade <b class={gradeCls(r.headers.grade)} style="font-size:16px">{r.headers.grade}</b></span></div>
+            <table class="tbl" style="font-size:12px"><tbody>
+              {#each r.headers.checks as c (c.name)}
+                <tr><td class="mono nw">{c.name}</td><td class="nw {statusCls(c.status)}">{c.status}</td><td><span class="t-dim">{c.note}</span>{#if c.value}<span class="sub mono" style="overflow-wrap:anywhere">{c.value}</span>{/if}</td></tr>
+              {/each}
+            </tbody></table>
+          </section>
+        {/if}
+
+        {#if r.page}
+          <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="pg">
+            <div class="ph"><h2 id="pg">Page map</h2><span class="hint">{r.page.forms.length} forms · {r.page.scripts.length} scripts · {r.page.internal_links} internal links</span></div>
+            {#each r.page.notes as n}<div class="t-warn" style="padding:6px 16px;font-size:12px;border-bottom:1px solid var(--line2)">⚠ {n}</div>{/each}
+            {#if r.page.forms.length}
+              <table class="tbl" style="font-size:12px"><thead><tr><th>Form action</th><th>Method</th><th>Inputs</th><th>Kind</th></tr></thead><tbody>
+                {#each r.page.forms as f, i (i)}<tr><td class="mono">{f.action}</td><td>{f.method}</td><td>{f.inputs}</td><td class={f.password ? 't-acc' : 't-dim'}>{[f.password ? 'login' : '', f.file_upload ? 'file upload' : ''].filter(Boolean).join(', ') || 'other'}</td></tr>{/each}
+              </tbody></table>
+            {/if}
+            {#if r.page.scripts.length}
+              <table class="tbl" style="font-size:12px"><thead><tr><th>Script</th><th>Origin</th><th>Integrity</th></tr></thead><tbody>
+                {#each r.page.scripts as s, i (i)}<tr><td class="mono" style="overflow-wrap:anywhere">{s.src}</td><td class={s.third_party ? 't-acc' : 't-dim'}>{s.third_party ? 'third party' : 'same site'}</td><td class={s.integrity ? 't-good' : s.third_party ? 't-warn' : 't-mute'}>{s.integrity ? 'yes' : 'no'}</td></tr>{/each}
+              </tbody></table>
+            {/if}
+            <div class="sect" style="border-bottom:0">
+              <span class="lbl">Other sites referenced · {r.page.external_hosts.length}</span>
+              <div style="display:flex;flex-wrap:wrap;gap:6px">{#each r.page.external_hosts as h (h)}<span class="tag mono">{h}</span>{:else}<span class="t-mute">none</span>{/each}</div>
+              <span class="lbl" style="margin-top:6px">Linked paths · {r.page.internal_paths.length}</span>
+              <div class="mono t-dim" style="font-size:12px;line-height:1.7">{r.page.internal_paths.join('  ')}</div>
+            </div>
+          </section>
+        {/if}
+
+        {#if r.files.length || r.methods}
+          <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="fl">
+            <div class="ph"><h2 id="fl">Well-known files &amp; methods</h2><span class="hint">paths found here are never fetched</span></div>
+            {#each r.files as f (f.path)}
+              <div style="padding:8px 16px;border-bottom:1px solid var(--line2);font-size:12px">
+                <div style="display:flex;gap:8px;align-items:baseline"><span class={f.found ? 't-good' : 't-mute'}>{f.found ? '✓' : '·'}</span><span class="mono">{f.path}</span><span class="t-mute">{f.status ?? 'error'}</span></div>
+                {#if f.summary.length}<div class="mono t-dim" style="padding-left:18px;margin-top:3px;font-size:11px;line-height:1.6">{#each f.summary as s}<div style="overflow-wrap:anywhere">{s}</div>{/each}</div>{/if}
+              </div>
+            {/each}
+            {#if r.methods}
+              <div class="sect" style="border-bottom:0">
+                <span class="lbl">Allowed methods (OPTIONS)</span>
+                <div class="chips">{#each r.methods.allow as m (m)}<span class="tag mono {r.methods.risky.includes(m) ? 'warn' : ''}">{m}</span>{:else}<span class="t-mute">not disclosed</span>{/each}</div>
+                {#if r.methods.risky.length}<span class="t-warn" style="font-size:12px">{r.methods.risky.join(', ')} advertised: VulnPilot lists it but never tries it. Check it should be enabled.</span>{/if}
+              </div>
+            {/if}
+          </section>
+        {/if}
+      </div>
     {/if}
   </div>
-  <div class="row">
-    {#if r.files.length}
-      <Pane title="WELL-KNOWN FILES">
-        {#each r.files as f (f.path)}
-          <div style="margin-bottom:8px"><span class={f.found ? 'g' : 'dim'}>{f.found ? '✓' : '·'}</span> {f.path} <span class="dim">{f.status ?? 'error'}</span>
-            {#each f.summary as s}<div class="dim" style="padding-left:18px;overflow-wrap:anywhere">{s}</div>{/each}
-          </div>
-        {/each}
-      </Pane>
-    {/if}
-    {#if r.methods}
-      <Pane title="HTTP METHODS">
-        <div class="kv"><span class="dim">allow</span><span>{r.methods.allow.join(', ') || 'not disclosed'}</span></div>
-        {#if r.methods.risky.length}<div class="a">advertised state-changing: {r.methods.risky.join(', ')} <span class="hint">(not tested)</span></div>{/if}
-        {#each r.methods.errors as er}<div class="hint err">✖ {er}</div>{/each}
-      </Pane>
-    {/if}
-  </div>
-  {#if r.stopped}<div class="a">(stopped early)</div>{/if}
-{/if}
+</div>

@@ -1,84 +1,98 @@
-// Shared UI state: the current tab, a cross-screen "open this finding", and the scan in progress
-// (kept here so switching tabs never loses a running scan's progress).
-import { api, inTauri } from './api';
+// Shared UI state: navigation, the selected site, dialogs, theme, Tor status, and the scan in progress
+// (kept here so switching screens never loses a running scan's live view).
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { api, inTauri } from './api';
 import type { ScanDone, ScanEvent, ScanOptions, TorStatus } from './types';
 
 export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev', 'history', 'recon'] as const;
 export type Tab = (typeof TABS)[number];
+export const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', targets: 'Targets', scan: 'Scan', findings: 'Findings', packages: 'Packages', kev: 'KEV feed', history: 'History', recon: 'Recon' };
 
 export const THEMES = [
-  { id: 'terminal', label: 'terminal', note: 'green on black (dark)', dot: '#6BFFB0' , bg: '#050806' },
-  { id: 'amber', label: 'amber', note: 'amber CRT (dark)', dot: '#FFB454' , bg: '#0A0703' },
-  { id: 'midnight', label: 'midnight', note: 'blue on navy (dark)', dot: '#8AB4FF' , bg: '#060914' },
-  { id: 'paper', label: 'paper', note: 'ink on cream (light)', dot: '#0B7A4B' , bg: '#F6F3EA' },
+  { id: 'graphite', label: 'Graphite', note: 'dark, orange accent', dot: '#FF8A3D', bg: '#0E0F11', dark: true },
+  { id: 'midnight', label: 'Midnight', note: 'dark navy, blue accent', dot: '#7AA7FF', bg: '#0B0F1A', dark: true },
+  { id: 'forest', label: 'Forest', note: 'dark, green accent', dot: '#4ADE80', bg: '#0C100E', dark: true },
+  { id: 'paper', label: 'Paper', note: 'light', dot: '#C2410C', bg: '#F6F5F2', dark: false },
 ] as const;
 export type ThemeId = (typeof THEMES)[number]['id'];
-
-/** The window frame (traffic lights, title text) follows the OS light/dark setting unless told otherwise. */
-export function applyWindowAppearance(t: ThemeId) {
-  if (!inTauri) return;
-  const w = getCurrentWindow();
-  w.setTheme(t === 'paper' ? 'light' : 'dark').catch(() => { /* cosmetic only */ });
-  // the native window behind the page (visible around the scrollbar) must match the theme too
-  const bg = THEMES.find((x) => x.id === t)?.bg;
-  if (bg) w.setBackgroundColor(bg).catch(() => { /* cosmetic only */ });
-}
 
 export function loadTheme(): ThemeId {
   try {
     const v = localStorage.getItem('vulnpilot.theme');
     if (v && THEMES.some((t) => t.id === v)) return v as ThemeId;
-  } catch { /* storage can be unavailable: fall through to the default */ }
-  return 'terminal';
+  } catch { /* storage can be unavailable: use the default */ }
+  return 'graphite';
 }
 
-export interface HostProgress { host: string; state: 'waiting' | 'running' | 'done' | 'skipped'; checks: number; findings: number; reachable: boolean | null }
-export interface LogLine { id: number; text: string; cls: string }
+/** The native window (title bar buttons, the area around the scrollbar) follows the theme too. */
+export function applyWindowAppearance(t: ThemeId) {
+  if (!inTauri) return;
+  const th = THEMES.find((x) => x.id === t);
+  if (!th) return;
+  const w = getCurrentWindow();
+  w.setTheme(th.dark ? 'dark' : 'light').catch(() => {});
+  w.setBackgroundColor(th.bg).catch(() => {});
+}
+
+export interface CellState { state: 'running' | 'done'; findings: number }
+export interface HostProgress { host: string; state: 'waiting' | 'running' | 'done' | 'skipped'; reachable: boolean | null; findings: number; reason?: string }
+export interface ReqLine { id: number; t: string; method: string; host: string; path: string; check: string; outcome: string }
+export interface Note { id: number; t: string; text: string; tone: string }
+
+const clock = () => new Date().toTimeString().slice(0, 8);
 
 class AppState {
   tab = $state<Tab>('overview');
-  theme = $state<ThemeId>('terminal');
+  theme = $state<ThemeId>('graphite');
+  /** `all`, a host, or `deps:<project>`: what Findings and Recon show. */
+  site = $state('all');
+  reconSite = $state<string | null>(null);
   selectedFinding = $state<string | null>(null);
+  version = $state(0); // bumped when stored data may have changed, so screens reload
   toast = $state<string | null>(null);
+
   addOpen = $state(false);
   themeOpen = $state(false);
   torOpen = $state(false);
+  paletteOpen = $state(false);
   tor = $state<TorStatus | null>(null);
   private torTimer: number | undefined;
 
-  /** Refresh Tor status; keeps polling while Tor is connecting. */
-  async refreshTor() {
-    try { this.tor = await api.torStatus(); } catch { /* status is informational */ }
-    clearTimeout(this.torTimer);
-    if (this.tor?.state === 'connecting') this.torTimer = window.setTimeout(() => this.refreshTor(), 700);
-  }
-  reconHost = $state<string | null>(null);
-  version = $state(0); // bumped whenever stored data may have changed, so screens reload
-
+  // scan in progress
   running = $state(false);
-  hosts = $state<HostProgress[]>([]);
-  log = $state<LogLine[]>([]);
+  scanHosts = $state<HostProgress[]>([]);
+  checks = $state<string[]>([]);
+  matrix = $state<Record<string, Record<string, CellState>>>({});
+  requests = $state<ReqLine[]>([]);
+  notes = $state<Note[]>([]);
+  counters = $state({ requests: 0, blocked: 0, errors: 0, findings: 0 });
+  startedAt = $state<number | null>(null);
+  endedAt = $state<number | null>(null);
   result = $state<ScanDone | null>(null);
-  nucleiNote = $state<string | null>(null);
+  scanOpts = $state<ScanOptions | null>(null);
   private n = 0;
   private wired = false;
 
+  get dialogOpen() { return this.addOpen || this.themeOpen || this.torOpen || this.paletteOpen; }
+
   go(t: Tab) { this.tab = t; }
+  openSite(id: string, tab: Tab = 'findings') { this.site = id; this.selectedFinding = null; if (tab === 'recon') this.reconSite = id; this.tab = tab; }
+  openFinding(key: string, host?: string) { if (host) this.site = host; this.selectedFinding = key; this.tab = 'findings'; }
+  say(msg: string) {
+    this.toast = msg;
+    setTimeout(() => { if (this.toast === msg) this.toast = null; }, 5000);
+  }
   setTheme(t: ThemeId) {
     this.theme = t;
     document.documentElement.dataset.theme = t;
     applyWindowAppearance(t);
     try { localStorage.setItem('vulnpilot.theme', t); } catch { /* not persisted; still applied */ }
   }
-  nextTheme() { this.setTheme(THEMES[(THEMES.findIndex((x) => x.id === this.theme) + 1) % THEMES.length].id); }
-  openFinding(key: string) { this.selectedFinding = key; this.tab = 'findings'; }
-  say(msg: string) {
-    this.toast = msg;
-    setTimeout(() => { if (this.toast === msg) this.toast = null; }, 5000);
+  async refreshTor() {
+    try { this.tor = await api.torStatus(); } catch { /* informational */ }
+    clearTimeout(this.torTimer);
+    if (this.tor?.state === 'connecting') this.torTimer = window.setTimeout(() => this.refreshTor(), 700);
   }
-  private push(text: string, cls = '') { this.log = [...this.log.slice(-200), { id: this.n++, text, cls }]; }
-  private host(h: string) { return this.hosts.find((x) => x.host === h); }
 
   async wire() {
     if (this.wired) return;
@@ -89,12 +103,18 @@ class AppState {
   }
 
   async start(opts: ScanOptions) {
-    this.hosts = opts.hosts.map((host) => ({ host, state: 'waiting', checks: 0, findings: 0, reachable: null }));
-    this.log = [];
+    this.scanOpts = opts;
+    this.scanHosts = opts.hosts.map((host) => ({ host, state: 'waiting', reachable: null, findings: 0 }));
+    this.checks = [];
+    this.matrix = {};
+    this.requests = [];
+    this.notes = [];
+    this.counters = { requests: 0, blocked: 0, errors: 0, findings: 0 };
     this.result = null;
-    this.nucleiNote = null;
+    this.startedAt = Date.now();
+    this.endedAt = null;
     this.running = true;
-    this.push(`$ vulnpilot-cli scan ${opts.hosts.length} host(s)${opts.active ? ' --active' : ''}${opts.nuclei ? '' : ' --no-nuclei'}`, 'g');
+    this.tab = 'scan';
     try {
       await api.startScan(opts);
     } catch (e) {
@@ -104,29 +124,45 @@ class AppState {
   }
 
   async stop() {
-    this.push('stop requested: finishing the in-flight request and halting', 'a');
+    this.note('stop requested: finishing the request in flight', 'warn');
     await api.stopScan();
+  }
+
+  private note(text: string, tone = '') { this.notes = [...this.notes.slice(-150), { id: this.n++, t: clock(), text, tone }]; }
+  private host(h: string) { return this.scanHosts.find((x) => x.host === h); }
+  private cell(host: string, check: string, c: CellState) {
+    if (!this.checks.includes(check)) this.checks = [...this.checks, check];
+    this.matrix = { ...this.matrix, [host]: { ...(this.matrix[host] ?? {}), [check]: c } };
   }
 
   private onEvent(e: ScanEvent) {
     switch (e.type) {
-      case 'started': this.push(`scope check passed for ${e.hosts.length} host(s)`, 'dim'); break;
-      case 'skipped': { const h = this.host(e.host); if (h) h.state = 'skipped'; this.push(`skipped ${e.host}: ${e.reason}`, 'a'); break; }
-      case 'host_started': { const h = this.host(e.host); if (h) h.state = 'running'; this.push(`› scanning ${e.host}`); break; }
-      case 'check_finished': { const h = this.host(e.host); if (h) { h.checks += 1; h.findings += e.findings; } break; }
+      case 'started': this.note(`scope check passed for ${e.hosts.length} host(s)`, 'mute'); break;
+      case 'skipped': { const h = this.host(e.host); if (h) { h.state = 'skipped'; h.reason = e.reason; } this.note(`skipped ${e.host}: ${e.reason}`, 'warn'); break; }
+      case 'host_started': { const h = this.host(e.host); if (h) h.state = 'running'; this.note(`scanning ${e.host}`); break; }
+      case 'check_started': this.cell(e.host, e.check, { state: 'running', findings: 0 }); break;
+      case 'check_finished': this.cell(e.host, e.check, { state: 'done', findings: e.findings }); this.counters.findings += e.findings; break;
       case 'host_finished': { const h = this.host(e.host); if (h) { h.state = 'done'; h.reachable = e.reachable; h.findings = e.findings; }
-        this.push(`${e.reachable ? '✓' : '✖'} ${e.host}: ${e.findings} finding(s)${e.reachable ? '' : ' (unreachable)'}`, e.reachable ? 'ok' : 'r'); break; }
-      case 'nuclei_started': this.push(`› nuclei (${e.tier}) via scope proxy, ${e.targets} target(s)`); break;
-      case 'nuclei_finished': this.push(`${e.completed ? '✓' : '✖'} nuclei ${e.tier}: ${e.findings} finding(s), ${e.requests} requests, ${e.blocked} blocked`, e.completed ? 'ok' : 'r'); break;
-      case 'nuclei_skipped': this.nucleiNote = e.reason; this.push(`nuclei skipped: ${e.reason}`, 'a'); break;
-      case 'saved': this.push(`saved to history as scan #${e.scan_id}`, 'dim'); break;
-      case 'finished': this.push(`${e.stopped ? 'stopped' : 'done'}: ${e.findings} finding(s), ${e.critical} critical, ${e.high} high`, e.stopped ? 'a' : 'g'); break;
+        this.note(`${e.host}: ${e.findings} finding(s)${e.reachable ? '' : ' · unreachable'}`, e.reachable ? 'good' : 'bad'); break; }
+      case 'nuclei_started': this.note(`nuclei (${e.tier}) through the scope proxy, ${e.targets} target(s)`); break;
+      case 'nuclei_finished': this.note(`nuclei ${e.tier}: ${e.findings} finding(s), ${e.requests} requests, ${e.blocked} blocked`, e.completed ? 'good' : 'bad'); break;
+      case 'nuclei_skipped': this.note(`nuclei skipped: ${e.reason}`, 'warn'); break;
+      case 'saved': this.note(`saved to history as scan #${e.scan_id}`, 'mute'); break;
+      case 'finished': this.note(`${e.stopped ? 'stopped' : 'finished'}: ${e.findings} finding(s), ${e.critical} critical, ${e.high} high`, e.stopped ? 'warn' : 'good'); break;
+      case 'request': {
+        this.counters.requests += 1;
+        if (e.outcome.startsWith('BLOCKED')) this.counters.blocked += 1;
+        if (e.outcome.startsWith('ERROR')) this.counters.errors += 1;
+        this.requests = [...this.requests.slice(-400), { id: this.n++, t: clock(), method: e.method, host: e.host, path: e.path, check: e.check, outcome: e.outcome }];
+        break;
+      }
       default: break;
     }
   }
 
   private onDone(d: ScanDone) {
     this.running = false;
+    this.endedAt = Date.now();
     this.result = d;
     this.version++;
   }
