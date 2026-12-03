@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
@@ -172,10 +172,62 @@ fn sev_from(s: &str) -> Result<Severity> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).map_err(|_| anyhow!("bad severity in database: {s}"))
 }
 
+/// If `path` is an existing database whose schema is newer than this build understands, return that version.
+/// Opened read-only so probing never creates or migrates anything; any error (missing, not a database) is `None`.
+fn probe_newer_schema(path: &Path) -> Option<i32> {
+    if !path.exists() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).ok()?;
+    (version > SCHEMA_VERSION).then_some(version)
+}
+
+/// Move an incompatible (newer-schema) database and its WAL/SHM sidecars aside to timestamped backups, so a
+/// fresh one can be created in its place. The data is preserved on disk, never deleted.
+fn move_incompatible_db_aside(path: &Path, newer: i32) -> Result<()> {
+    let ts = OffsetDateTime::now_utc().unix_timestamp();
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("vulnpilot.db");
+    let backup = path.with_file_name(format!("{name}.bak-schema{newer}-{ts}"));
+    std::fs::rename(path, &backup).with_context(|| {
+        format!(
+            "database {} was written by a newer VulnPilot (schema {newer}, this build understands {SCHEMA_VERSION}); could not move it aside to {}",
+            path.display(),
+            backup.display()
+        )
+    })?;
+    for ext in ["-wal", "-shm"] {
+        let side = sidecar(path, ext);
+        if side.exists() {
+            let _ = std::fs::rename(&side, sidecar(&backup, ext));
+        }
+    }
+    tracing::warn!(
+        "database {} was written by a newer VulnPilot (schema {newer}); moved it to {} and started a fresh database",
+        path.display(),
+        backup.display()
+    );
+    Ok(())
+}
+
+/// `foo.db` + `-wal` -> `foo.db-wal` (SQLite's own sidecar naming).
+fn sidecar(path: &Path, ext: &str) -> std::path::PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(ext);
+    std::path::PathBuf::from(s)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
+        }
+        // Self-heal instead of dead-ending: a database written by a NEWER VulnPilot (a higher schema than
+        // this build knows) can never be read here, so move it aside — kept as a timestamped backup, never
+        // deleted — and start fresh. This DB is local history/cache; a re-scan rebuilds it. The hard guard in
+        // `init` stays as defence in depth (and for in-memory databases).
+        if let Some(newer) = probe_newer_schema(path) {
+            move_incompatible_db_aside(path, newer)?;
         }
         let conn = Connection::open(path).with_context(|| format!("cannot open database {}", path.display()))?;
         Self::init(conn)
@@ -618,15 +670,35 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_database_from_the_future() {
+    fn a_database_from_the_future_is_moved_aside_and_a_fresh_one_opens() {
         let dir = std::env::temp_dir().join(format!("vp-db-{}-{}", std::process::id(), rand::random::<u32>()));
         let path = dir.join("v.db");
         std::fs::create_dir_all(&dir).unwrap();
         {
             let c = Connection::open(&path).unwrap();
             c.pragma_update(None, "user_version", 99).unwrap();
+            // a marker table so we can prove the original file was preserved, not reused
+            c.execute_batch("CREATE TABLE from_the_future (x INTEGER)").unwrap();
         }
-        let err = Store::open(&path).err().expect("must refuse").to_string();
+        // opens cleanly now (no dead-end), at this build's schema
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.conn.query_row::<i32, _, _>("PRAGMA user_version", [], |r| r.get(0)).unwrap(), SCHEMA_VERSION);
+        // the fresh db does not carry the future table
+        assert!(s.conn.query_row::<i32, _, _>("SELECT count(*) FROM sqlite_master WHERE name='from_the_future'", [], |r| r.get(0)).unwrap() == 0);
+        // the original was preserved as a backup, not deleted
+        let backups: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("bak-schema99")).collect();
+        assert_eq!(backups.len(), 1, "the incompatible database is kept as a backup");
+        // and that backup still has the future marker
+        let b = Connection::open(backups[0].path()).unwrap();
+        assert_eq!(b.query_row::<i32, _, _>("SELECT count(*) FROM sqlite_master WHERE name='from_the_future'", [], |r| r.get(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_hard_guard_still_rejects_a_future_in_memory_database() {
+        // `init` keeps the dead-end guard as defence in depth (open() is what self-heals, using the path).
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", 99).unwrap();
+        let err = Store::init(conn).err().expect("must refuse").to_string();
         assert!(err.contains("newer VulnPilot"), "{err}");
     }
 
