@@ -165,6 +165,16 @@ enum Command {
         #[command(subcommand)]
         action: TrafficAction,
     },
+    /// Offline scan of a local directory for committed secrets and risky Docker / IaC configuration.
+    /// Reads files only; no network, no scope. Exits non-zero if anything is found.
+    Code {
+        /// Directory to scan (default: current directory)
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
     /// Run an external security tool (nmap, httpx, dalfox, sqlmap, …) against one in-scope host, under the
     /// usual gates: ownership proven, in scope, active tools need --active + active_ok, Tor off, audit-logged.
     Tools {
@@ -338,6 +348,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Verify { host } => verify(&Scope::load(&cli.scope)?, &host).await,
         Command::Traffic { action } => traffic_cmd(&cli.scope, &db_path, action).await,
+        Command::Code { path, json } => code_cmd(path, json),
         Command::Tools { action } => tools_cmd(Scope::load(&cli.scope)?, action).await,
         Command::Recon { host, tools, json } => recon_cmd(Scope::load(&cli.scope)?, host, tools, json).await,
         Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates } => {
@@ -446,6 +457,27 @@ async fn traffic_cmd(scope_path: &std::path::Path, db_path: &std::path::Path, ac
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn code_cmd(path: PathBuf, json: bool) -> Result<ExitCode> {
+    let report = vulnpilot_core::codescan::scan_dir(&path).with_context(|| format!("scanning {}", path.display()))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("code scan: {} ({} file(s) read)", report.root, report.files_scanned);
+        for n in &report.notes {
+            println!("  note: {n}");
+        }
+        if report.findings.is_empty() {
+            println!("no secrets or risky configuration found");
+        } else {
+            println!("{} finding(s):", report.findings.len());
+            for f in &report.findings {
+                println!("  [{}] {} — {}", f.severity.label(), f.endpoint, f.title);
+            }
+        }
+    }
+    Ok(if report.findings.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) })
 }
 
 async fn tools_cmd(scope: Scope, action: ToolsAction) -> Result<ExitCode> {

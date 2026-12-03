@@ -332,7 +332,7 @@ vulnpilot-cli recon app.example.com --tools tls,headers,page --json
 ```
 
 Read-only information gathering about one **in-scope** website, behind the same gates as a scan (scope file, ownership
-proof, rate limit, stop flag, audit log, Tor mode). Seven tools:
+proof, rate limit, stop flag, audit log, Tor mode). Eleven tools:
 
 | Tool | What it shows | Requests |
 |---|---|---|
@@ -343,13 +343,76 @@ proof, rate limit, stop flag, audit log, Tor mode). Seven tools:
 | `page` | forms (login, file upload), scripts (third party, integrity hash), iframes, linked paths, other sites referenced | none extra |
 | `files` | robots.txt, sitemap.xml, security.txt, humans.txt, openid-configuration | one GET each |
 | `methods` | the `Allow` header; advertised PUT/DELETE are flagged, never tried | one OPTIONS |
+| `email` | SPF DNS-lookup count (the 10 limit), DMARC policy strength and coverage, common DKIM selectors that resolve | DNS lookups only |
+| `apispec` | exposed OpenAPI/Swagger documents and GraphQL endpoints (introspection flagged) | a short fixed list of GETs |
+| `takeover` | a dangling CNAME pointing at an unclaimed provider resource (S3, GitHub Pages, Heroku, Azure, …) | DNS + the home page (reused) |
+| `js` | old front-end libraries, secrets leaked in client-side scripts (redacted in evidence), API endpoints referenced | the in-scope scripts only |
 
-`http`, `tls`, `headers` and `page` share **one** request for the home page. Names found on a certificate, paths in
-robots.txt and links on the page are **listed, never contacted**. Cookie values are never kept. Output from the target
-has control characters stripped.
+`http`, `tls`, `headers`, `page`, `takeover` and `js` share **one** request for the home page. `email`, `apispec`,
+`takeover` and `js` also raise **findings** (e.g. DMARC p=none, GraphQL introspection, a dangling CNAME, a leaked key).
+Names found on a certificate, paths in robots.txt, links on the page and **third-party scripts are listed, never
+fetched** (fetching an off-host script would leave scope). Cookie and secret values are never kept. Output from the
+target has control characters stripped.
 
-Left out on purpose, because each would reach names or ports the scope file does not list: subdomain brute-forcing,
-certificate-transparency lookups, port scanning.
+Left out on purpose, because each would reach names or ports the scope file does not list, or an out-of-scope service:
+subdomain brute-forcing, certificate-transparency lookups, and domain-registration (RDAP) expiry. Those are available
+through the external tools below (`subfinder`), under active mode.
+
+## External tools (`tools`)
+
+Run established security tools (nmap, httpx, dalfox, sqlmap, …) as separate processes, under the same gates. This is
+the one place VulnPilot sends **active** traffic, and only when you ask for it.
+
+```bash
+vulnpilot-cli tools list                                      # what is registered / installed
+vulnpilot-cli tools run httpx app.example.com                 # a passive tool
+vulnpilot-cli tools run nmap app.example.com --active         # an active tool (needs active_ok on the host)
+```
+
+The gates, enforced in code (and re-checked at the call site), in order:
+
+1. **Ownership proven.** A tool only runs against a host whose DNS ownership was verified — type-enforced: the runner
+   needs a token minted only from a passing ownership check (or when the scope turns the requirement off).
+2. **In scope.** The target is built from the scope entry, never a free-form string, so a tool cannot be aimed elsewhere.
+3. **Active opt-in.** Payload-sending tools need `--active` **and** the host's `active_ok: true`. Passive tools need neither.
+4. **Tor off.** External binaries don't honour VulnPilot's Tor switch, so none run while Tor mode is on (revisited later).
+5. **Installed.** Missing tools are listed with an install hint, never half-run.
+
+Every run is rate-limited from `rate_limit_per_sec` (passed to each tool's own flag) and written to the audit log.
+
+| Tool | Intensity | Notes |
+|---|---|---|
+| `subfinder` | passive | subdomain discovery from public sources |
+| `dnsx` | passive | DNS records for the host |
+| `httpx` | passive | HTTP probe: status, title, server, technologies |
+| `tlsx` | passive | TLS certificate / configuration |
+| `whatweb` | passive | technology fingerprint |
+| `wafw00f` | passive | WAF / CDN detection |
+| `katana` | passive | crawl (GET only), scoped to the host |
+| `naabu` | active | TCP connect port scan |
+| `nmap` | active | TCP connect scan (`-sT`, no raw packets, top 200 ports, service detect); sensitive ports flagged |
+| `ffuf` / `feroxbuster` | active | content discovery with a **bounded** wordlist |
+| `dalfox` | active | reflected-XSS parameter analysis |
+| `nikto` | active | web-server misconfiguration scan |
+| `sqlmap` | active | SQL-injection **detection only**: `--level=1 --risk=1`, techniques `BEUT` (no stacked queries), **never** `--dump`, `--os-shell` or any data access |
+| `nuclei` | — | runs inside the scan through the scope proxy (not spawned here) |
+
+What is never built, whatever the mode: auto-exploitation to gain a shell or exfiltrate data. Detection, not takeover.
+
+## Local code checks (`code`)
+
+An offline, read-only scan of a directory on disk — no network, no scope. Finds committed secrets (redacted in output)
+and risky container / infrastructure configuration.
+
+```bash
+vulnpilot-cli code .                                          # scan the current directory
+vulnpilot-cli code /path/to/repo --json
+```
+
+Checks: AWS/Google/Slack/Stripe/GitHub tokens, private-key blocks and generic `secret = "…"` assignments; Dockerfile
+issues (unpinned base image, `ADD` from a URL, pipe-to-shell installs, privileged build steps); and IaC/compose issues
+(`privileged: true`, services bound to `0.0.0.0`). Skips `.git`, `node_modules`, `target`, `vendor` and binaries; exits
+non-zero when anything is found. Secret **values** are redacted in evidence.
 
 ## Tor mode
 
@@ -427,10 +490,11 @@ full-window panes, dense tables, and a detail panel on the right.
 | Packages | 5 | lockfile audits per project; vulnerable and outdated packages with the version to upgrade to |
 | KEV feed | 6 | CISA known-exploited vulnerabilities; the ones affecting you on top |
 | History | 7 | every run, a per-severity chart, and what changed (new, fixed, worse, not re-checked) |
-| Recon | 8 | the seven recon tools above, per website |
+| Recon | 8 | the eleven recon tools above, per website, with an Issues-found banner |
 | Traffic | 9 | read-only capture of your own browsing of in-scope sites: live requests, issues, save to Findings |
+| Tools | 0 | the external tools above: install state, intensity, live gating, run against the selected host |
 
-Keys: `1`-`9` screens · `/` search findings · `s` scan · `n` add a site · `t` theme · `o` Tor mode · `⌘K`/`Ctrl+K`
+Keys: `1`-`9` and `0` screens · `/` search findings · `s` scan · `n` add a site · `t` theme · `o` Tor mode · `⌘K`/`Ctrl+K`
 command palette (jump to any screen or website, or run an action).
 
 Themes (press `t`): Graphite (default), Midnight, Forest, and Paper (light). The window frame follows the theme.

@@ -14,6 +14,7 @@ pub mod check;
 pub mod checklist;
 pub mod checks;
 pub mod client;
+pub mod codescan;
 pub mod deps;
 pub mod diff;
 pub mod dns;
