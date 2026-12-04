@@ -64,13 +64,13 @@
 {#snippet outcome(r: ToolOutcome)}
               <div class="t-mute" style="overflow-wrap:anywhere">$ {r.command}</div>
               <div class="t-dim">{r.timed_out ? 'timed out' : r.exit_ok ? 'ok' : 'exited non-zero'} · {(r.duration_ms / 1000).toFixed(1)}s{r.note ? ` · ${r.note}` : ''}</div>
-              {#each r.artifacts ?? [] as a (a)}<div><button class="btn sm" onclick={() => api.openArtifact(a).catch((e) => app.say(String(e)))}>open screenshot</button> <span class="t-mute mono" style="font-size:11px;overflow-wrap:anywhere">{a}</span></div>{/each}
+              {#each r.artifacts ?? [] as a (a)}<div><button class="btn sm" onclick={() => api.openArtifact(a).catch((e) => app.say(String(e)))}>open screenshot</button> <span class="t-mute mono" style="font-size:12.5px;overflow-wrap:anywhere">{a}</span></div>{/each}
               {#each r.findings as f, i (i)}
                 <div style="display:flex;gap:9px;align-items:baseline;padding:3px 0"><Sev sev={f.severity} /><span style="flex:1;min-width:0"><b>{f.title}</b> <span class="t-mute">{f.host}{f.endpoint.startsWith('/') ? '' : ' · '}{f.endpoint}</span><div class="t-dim" style="overflow-wrap:anywhere">{f.evidence.note}</div></span></div>
               {/each}
               {#if r.facts.length}
                 <details style="margin-top:4px"><summary class="t-mute" style="cursor:pointer">{r.facts.length} fact(s)</summary>
-                  <div class="t-dim" style="font-size:11px;line-height:1.6;max-height:200px;overflow:auto">{#each r.facts as fact, i (i)}<div style="overflow-wrap:anywhere">{fact}</div>{/each}</div>
+                  <div class="t-dim" style="font-size:12.5px;line-height:1.6;max-height:200px;overflow:auto">{#each r.facts as fact, i (i)}<div style="overflow-wrap:anywhere">{fact}</div>{/each}</div>
                 </details>
               {/if}
               {#if !r.findings.length && !r.facts.length}<div class="t-mute">no findings or facts</div>{/if}
@@ -85,7 +85,7 @@
     </div>
   </div>
   <ScopeBar allowAll={false} />
-  <div class="t-mute" style="padding:7px 18px;border-bottom:1px solid var(--line);font-size:11.5px">
+  <div class="t-mute" style="padding:7px 18px;border-bottom:1px solid var(--line);font-size:13px">
     Runs only after ownership is proven, only against in-scope hosts, rate-limited and audit-logged. Active tools also need <b>active mode</b> and <span class="t-acc">active_ok</span> on the host.
     {#if app.tor?.enabled}<span class="t-warn"> Tor is on: external tools are disabled until you turn it off.</span>{/if}
     {#if target && !target.active_ok}<span> This site is passive-only.</span>{/if}
@@ -125,7 +125,7 @@
         <button class="btn" onclick={() => runLocal(t)} disabled={!t.installed || !folder.trim() || !!lbusy || (t.network && !!app.tor?.enabled)} title={t.installed ? t.summary : `${t.id} is not installed`}>{lbusy === t.id ? '…' : '▶'} {t.id}{t.installed ? '' : ' (not installed)'}</button>
       {/each}
     </div>
-    <div class="t-mute" style="padding:6px 18px;font-size:11.5px">gitleaks is fully offline; secret values are redacted. trivy and grype download a vulnerability database, so they are off while Tor is on.</div>
+    <div class="t-mute" style="padding:6px 18px;font-size:13px">gitleaks is fully offline; secret values are redacted. trivy and grype download a vulnerability database, so they are off while Tor is on.</div>
     {#each local as t (t.id)}
       {@const r = lres[t.id]}
       {#if r}

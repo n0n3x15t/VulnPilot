@@ -108,7 +108,7 @@
       {#if count(s)}<button class="chip sevchip {SEV_CLS[s]}" class:on={filter.severities.includes(s)} aria-pressed={filter.severities.includes(s)} onclick={() => toggleSev(s)}>{s}<b>{count(s)}</b></button>{/if}
     {/each}
     {#if kevCount}<button class="chip kevchip" class:on={filter.kevOnly} aria-pressed={filter.kevOnly} onclick={() => (filter = { ...filter, kevOnly: !filter.kevOnly })}>exploited<b>{kevCount}</b></button>{/if}
-    {#if newCount}<span class="t-acc" style="font-size:11.5px">+{newCount} new in 24h</span>{/if}
+    {#if newCount}<span class="t-acc" style="font-size:13px">+{newCount} new in 24h</span>{/if}
     <span class="grow"></span>
     {#if app.site === 'all'}
       <select class="field" bind:value={filter.source} aria-label="Source"><option value="all">sites + packages</option><option value="host">sites</option><option value="dependency">packages</option></select>
@@ -117,7 +117,7 @@
       <button class:on={group === 'none'} onclick={() => (group = 'none')}>flat</button>
       <button class:on={group === 'site'} onclick={() => (group = 'site')}>by site</button>
     </div>
-    <span class="t-mute" style="font-size:11.5px">{rows.length}/{inSite.length}</span>
+    <span class="t-mute" style="font-size:13px">{rows.length}/{inSite.length}</span>
   </div>
 
   <div class="scroll tblzone" role="grid" tabindex="0" aria-label="Findings (j/k or arrows move)" onkeydown={onTableKey}>
@@ -139,7 +139,7 @@
             <tr class="click" class:sel={app.selectedFinding === r.key} class:hot={r.kev} data-key={r.key} onclick={() => (app.selectedFinding = r.key)}>
               <td class="num {scoreCls(r)}" style="font-weight:700">{score(r.score)}</td>
               <td><Sev sev={r.severity} kev={r.kev} /></td>
-              <td class="k ell" title={r.title}>{r.title}{#if r.age_days <= 1}<span class="t-acc" style="margin-left:7px;font-size:10px;font-weight:700">NEW</span>{/if}</td>
+              <td class="k ell" title={r.title}>{r.title}{#if r.age_days <= 1}<span class="t-acc" style="margin-left:7px;font-size:11px;font-weight:700">NEW</span>{/if}</td>
               <td class="ell t-dim" title={r.location}>{app.site === 'all' ? r.location : pathOf(r)}</td>
               <td class="ell t-mute" title="{r.check_id} {r.cve ?? ''}">{r.cve ?? r.check_id}</td>
               <td class="num t-dim">{pct(r.epss)}</td>

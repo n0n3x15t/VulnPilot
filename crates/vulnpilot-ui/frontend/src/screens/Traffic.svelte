@@ -90,9 +90,9 @@
         <div style="display:flex;gap:16px;padding:16px;border-bottom:1px solid var(--line);background:{current ? 'var(--surface)' : 'transparent'}">
           <span style="flex:0 0 28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;background:{tone === 'good' ? 'var(--ok-bg)' : current ? 'var(--acc)' : 'var(--sel)'};color:{tone === 'good' ? 'var(--good)' : current ? 'var(--acc-ink)' : 'var(--dim)'}">{tone === 'good' ? '✓' : n}</span>
           <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">
-            <div><b style="font-size:14px">{title}</b> <span class="t-{tone || 'mute'}" style="font-size:12px;margin-left:8px">{state}</span></div>
+            <div><b style="font-size:15.5px">{title}</b> <span class="t-{tone || 'mute'}" style="font-size:13.5px;margin-left:8px">{state}</span></div>
             <div style="line-height:1.55;color:var(--fg2);white-space:pre-line">{body}</div>
-            {#if detail}<div class="mono t-dim" style="font-size:12px;white-space:pre-line;overflow-wrap:anywhere">{detail}</div>{/if}
+            {#if detail}<div class="mono t-dim" style="font-size:13.5px;white-space:pre-line;overflow-wrap:anywhere">{detail}</div>{/if}
           </div>
         </div>
       {/snippet}
@@ -123,7 +123,7 @@
       <div class="sect">
         <span class="lbl">Decrypted and recorded: your scope only</span>
         {#each status.ca.names as n (n)}<span class="mono">{n}</span>{:else}<span class="t-mute">create the certificate first</span>{/each}
-        <span class="t-dim" style="font-size:12px">Every other site is passed straight through, still encrypted and unrecorded. VulnPilot only counts the connections.</span>
+        <span class="t-dim" style="font-size:13.5px">Every other site is passed straight through, still encrypted and unrecorded. VulnPilot only counts the connections.</span>
       </div>
       <div class="sect">
         <span class="lbl">Kept</span>
@@ -139,7 +139,7 @@
       <div class="actions">
         {#if !confirmRemove}<button class="btn danger" onclick={() => (confirmRemove = true)} disabled={!status.ca.exists && !rows.length}>Remove everything…</button>
         {:else}
-          <span class="t-bad" style="font-size:12px;width:100%">Untrust and delete the certificate and delete all captures?</span>
+          <span class="t-bad" style="font-size:13.5px;width:100%">Untrust and delete the certificate and delete all captures?</span>
           <button class="btn danger" onclick={() => act(() => api.trafficRemoveAll(), () => { confirmRemove = false; rows = []; selected = null; app.say('certificate removed and captures deleted'); })}>Yes, remove</button>
           <button class="btn" onclick={() => (confirmRemove = false)}>Cancel</button>
         {/if}
@@ -170,7 +170,7 @@
     <div class="stat"><div class="k">Errors</div><div class="v" class:t-warn={errors > 0}>{errors}</div><div class="s">4xx / 5xx</div></div>
     <div class="stat"><div class="k">Issues</div><div class="v" class:t-acc={status.counters.issues > 0}>{status.counters.issues}</div><div class="s">in recorded responses</div></div>
     <div class="stat"><div class="k">Passed through</div><div class="v t-dim">{status.counters.passed_through}</div><div class="s">{status.counters.other_sites} other sites · not recorded</div></div>
-    <div class="stat"><div class="k">Certificate</div><div class="v" class:t-good={status.ca.trusted === true} class:t-warn={status.ca.trusted === false} style="font-size:15px">{status.ca.trusted === true ? 'trusted' : status.ca.trusted === false ? 'not trusted' : status.ca.exists ? 'created' : 'missing'}</div></div>
+    <div class="stat"><div class="k">Certificate</div><div class="v" class:t-good={status.ca.trusted === true} class:t-warn={status.ca.trusted === false} style="font-size:17px">{status.ca.trusted === true ? 'trusted' : status.ca.trusted === false ? 'not trusted' : status.ca.exists ? 'created' : 'missing'}</div></div>
   </div>
 
   <div class="fbar" role="group" aria-label="Filters">
@@ -200,7 +200,7 @@
                 <td class="t-dim">{r.kind}</td>
                 <td class="num mono t-dim nw">{size(r.size)}</td>
                 <td class="num mono t-dim">{r.duration_ms}</td>
-                <td>{#if r.worst}<Sev sev={sevOf(r.worst)!} />{#if r.issues > 1}<span class="t-mute" style="font-size:11px"> +{r.issues - 1}</span>{/if}{/if}</td>
+                <td>{#if r.worst}<Sev sev={sevOf(r.worst)!} />{#if r.issues > 1}<span class="t-mute" style="font-size:12.5px"> +{r.issues - 1}</span>{/if}{/if}</td>
               </tr>
             {/each}
           </tbody>
@@ -213,7 +213,7 @@
       {#if entry}
         {@const x = entry}
         <div class="sect">
-          <div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><b class="mono {mCls(x.method)}">{x.method}</b><span class="mono {sCls(x.status)}">{x.status}</span><span class="t-mute" style="font-size:12px">{x.duration_ms} ms · {size(x.resp_size)} · {time(x.at)}</span></div>
+          <div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><b class="mono {mCls(x.method)}">{x.method}</b><span class="mono {sCls(x.status)}">{x.status}</span><span class="t-mute" style="font-size:13.5px">{x.duration_ms} ms · {size(x.resp_size)} · {time(x.at)}</span></div>
           <div class="mono" style="overflow-wrap:anywhere">{x.scheme}://{x.host}{x.port === 443 || x.port === 80 ? '' : `:${x.port}`}{x.path}</div>
           <div class="chips">
             <button class="btn primary" onclick={() => replay(x.id)} disabled={busy || x.method !== 'GET'} title={x.method === 'GET' ? 'Send this GET once more, without your cookies' : 'Only GET requests can be replayed'}>Replay (GET only)</button>
@@ -231,12 +231,12 @@
               <dt>Site</dt><dd class="mono">{x.host}{x.port === 443 || x.port === 80 ? '' : `:${x.port}`}</dd><dt>Scheme</dt><dd>{x.scheme}</dd><dt>Type</dt><dd>{x.kind}</dd>
               <dt>Status</dt><dd>{x.status}</dd><dt>Size</dt><dd>{size(x.resp_size)}</dd><dt>Time</dt><dd>{x.duration_ms} ms</dd><dt>Seen</dt><dd>{new Date(x.at).toLocaleString()}</dd>
             </dl></div>
-            <div class="sect t-mute" style="font-size:12px">This request was made by your browser. VulnPilot only watched it; it was relayed unchanged.</div>
+            <div class="sect t-mute" style="font-size:13.5px">This request was made by your browser. VulnPilot only watched it; it was relayed unchanged.</div>
           {:else if tab === 'request' || tab === 'response'}
             {@const hs = tab === 'request' ? x.req_headers : x.resp_headers}
             {@const body = tab === 'request' ? x.req_body : x.resp_body}
             <div class="ph"><h2>{tab === 'request' ? 'Request' : 'Response'} headers</h2><span class="hint">credentials shown as [redacted]</span></div>
-            <table class="tbl" style="font-size:12px"><tbody>
+            <table class="tbl" style="font-size:13.5px"><tbody>
               {#each hs as [k, v], i (i)}<tr><td class="mono t-dim nw" style="width:40%">{k}</td><td class="mono" style="overflow-wrap:anywhere">{v}</td></tr>{/each}
             </tbody></table>
             <div class="ph"><h2>Body</h2>{#if tab === 'response' && x.body_note}<span class="hint">{x.body_note}</span>{/if}</div>
@@ -247,7 +247,7 @@
                 <div style="display:flex;gap:8px;align-items:baseline"><Sev sev={i.severity} /><b>{i.title}</b></div>
                 <div style="color:var(--fg2);line-height:1.5">{i.detail}</div>
                 <div class="t-dim" style="line-height:1.5"><b style="color:var(--fg)">Fix:</b> {i.fix}</div>
-                {#if i.per_site}<span class="t-mute" style="font-size:11px">site-wide: saved once for the whole website</span>{/if}
+                {#if i.per_site}<span class="t-mute" style="font-size:12.5px">site-wide: saved once for the whole website</span>{/if}
               </div>
             {:else}<div class="empty">No issues in this exchange.</div>{/each}
           {/if}
@@ -261,7 +261,7 @@
             </button>
           {:else}<div class="empty">Issues found in real responses show up here.</div>{/each}
         </div>
-        <div class="sect t-dim" style="font-size:12px;border-top:1px solid var(--line);border-bottom:0;display:block;padding-bottom:72px"><p style="margin:0;line-height:1.5"><b style="color:var(--fg)">{status.counters.passed_through}</b> connections to <b style="color:var(--fg)">{status.counters.other_sites}</b> other sites passed straight through: not decrypted, not recorded. Captures are kept {status.settings.retention_days} days.</p></div>
+        <div class="sect t-dim" style="font-size:13.5px;border-top:1px solid var(--line);border-bottom:0;display:block;padding-bottom:72px"><p style="margin:0;line-height:1.5"><b style="color:var(--fg)">{status.counters.passed_through}</b> connections to <b style="color:var(--fg)">{status.counters.other_sites}</b> other sites passed straight through: not decrypted, not recorded. Captures are kept {status.settings.retention_days} days.</p></div>
       {/if}
     </section>
 </div>

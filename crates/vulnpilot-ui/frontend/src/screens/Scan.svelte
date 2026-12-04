@@ -52,7 +52,7 @@
   <div class="chips" role="group" aria-label="Websites to scan">
     <span class="lbl" style="margin-right:4px">Websites</span>
     {#each targets as t (t.host)}
-      <label class="chip" class:on={picked[t.host]}><input type="checkbox" bind:checked={picked[t.host]} disabled={app.running} style="margin:0" /><span class="mono">{t.host}</span>{#if t.active_ok}<span class="t-mute" style="font-size:11px">active ok</span>{/if}</label>
+      <label class="chip" class:on={picked[t.host]}><input type="checkbox" bind:checked={picked[t.host]} disabled={app.running} style="margin:0" /><span class="mono">{t.host}</span>{#if t.active_ok}<span class="t-mute" style="font-size:12.5px">active ok</span>{/if}</label>
     {/each}
     <button class="chip" onclick={() => (picked = Object.fromEntries(targets.map((t) => [t.host, true])))} disabled={app.running}>all</button>
     <button class="chip" onclick={() => (picked = Object.fromEntries(targets.map((t) => [t.host, false])))} disabled={app.running}>none</button>
@@ -90,8 +90,8 @@
     <div class="ph"><h2 id="mx">Checks by website</h2>
       <span class="hint"><span class="t-good">✓</span> clean · <span class="t-bad">n</span> findings · <span class="t-acc">●</span> running · <span class="t-mute">·</span> waiting · <span class="t-mute">—</span> skipped</span></div>
     <div class="scroll">
-      <table class="tbl" style="font-size:12px">
-        <thead><tr><th>Website</th>{#each app.checks as c (c)}<th style="text-align:center;font-size:11px" title={c}>{shortCheck(c)}</th>{/each}<th class="num">State</th></tr></thead>
+      <table class="tbl" style="font-size:13.5px">
+        <thead><tr><th>Website</th>{#each app.checks as c (c)}<th style="text-align:center;font-size:12.5px" title={c}>{shortCheck(c)}</th>{/each}<th class="num">State</th></tr></thead>
         <tbody>
           {#each app.scanHosts as h (h.host)}
             <tr>
@@ -118,7 +118,7 @@
     <section class="pane grow" aria-labelledby="rl">
       <div class="ph"><h2 id="rl">Request log</h2><span class="hint">the same lines as the audit log</span>
         <label class="chip" class:on={follow} style="margin-left:auto"><input type="checkbox" bind:checked={follow} style="margin:0" />follow</label></div>
-      <div bind:this={logBox} role="log" aria-label="Request log" class="mono" style="flex:1;min-height:220px;max-height:60vh;overflow:auto;padding:8px 16px;background:var(--code);font-size:12px;line-height:1.8">
+      <div bind:this={logBox} role="log" aria-label="Request log" class="mono" style="flex:1;min-height:220px;max-height:60vh;overflow:auto;padding:8px 16px;background:var(--code);font-size:13.5px;line-height:1.8">
         {#each app.requests as l (l.id)}
           <div style="display:flex;gap:12px;white-space:nowrap"><span class="t-mute">{l.t}</span><span style="width:56px" class={l.method === 'GET' ? 't-info' : 't-acc'}>{l.method}</span><span style="width:120px;overflow:hidden;text-overflow:ellipsis" class={outcomeCls(l.outcome)}>{l.outcome}</span><span style="color:var(--fg2);overflow:hidden;text-overflow:ellipsis">{l.host}{l.path}</span><span class="t-mute" style="margin-left:auto">{l.check}</span></div>
         {/each}
@@ -128,7 +128,7 @@
     <aside class="pane inspector" aria-labelledby="ev">
       <div class="ph"><h2 id="ev">Activity</h2></div>
       <div style="flex:1;overflow:auto">
-        {#each app.notes as n (n.id)}<div style="padding:7px 16px;border-bottom:1px solid var(--line2);font-size:12px"><span class="t-mute mono">{n.t}</span> <span class={n.tone ? `t-${n.tone}` : ''}>{n.text}</span></div>{/each}
+        {#each app.notes as n (n.id)}<div style="padding:7px 16px;border-bottom:1px solid var(--line2);font-size:13.5px"><span class="t-mute mono">{n.t}</span> <span class={n.tone ? `t-${n.tone}` : ''}>{n.text}</span></div>{/each}
       </div>
       {#if app.result}
         <div class="sect" style="border-top:1px solid var(--line)">
@@ -138,7 +138,7 @@
             <dl class="kv"><dt>New / fixed</dt><dd><span class="t-bad">+{r.new}</span> <span class="t-good">−{r.resolved}</span> {#if r.escalated}<span class="t-acc">↑{r.escalated} worse</span>{/if}</dd>
               <dt>By severity</dt><dd>{r.counts.critical} critical · {r.counts.high} high · {r.counts.medium} medium · {r.counts.low} low</dd>
               {#if r.kev}<dt>Exploited</dt><dd class="t-bad">{r.kev} KEV match(es)</dd>{/if}</dl>
-            {#each r.notes as n}<div class="t-mute" style="font-size:12px">· {n}</div>{/each}
+            {#each r.notes as n}<div class="t-mute" style="font-size:13.5px">· {n}</div>{/each}
             <div class="chips"><button class="btn primary" onclick={() => { app.site = 'all'; app.go('findings'); }}>View findings</button>
               {#if r.scan_id !== null}<button class="btn" onclick={() => api.openReport(r.scan_id!).catch((e) => app.say(String(e)))}>Open HTML report</button>{/if}</div>
           {/if}

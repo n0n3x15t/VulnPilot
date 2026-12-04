@@ -54,7 +54,7 @@
 
 {#if o}
   <div class="stats">
-    <div class="stat"><div class="k">Open</div><div class="v">{o.total_open}{#if o.last_scan}<span class="t-mute" style="font-size:11px;font-weight:500"> +{o.last_scan.new}/−{o.last_scan.resolved}</span>{/if}</div></div>
+    <div class="stat"><div class="k">Open</div><div class="v">{o.total_open}{#if o.last_scan}<span class="t-mute" style="font-size:12.5px;font-weight:500"> +{o.last_scan.new}/−{o.last_scan.resolved}</span>{/if}</div></div>
     <div class="stat"><div class="k">Exploited</div><div class="v" class:t-bad={o.kev_matches.length > 0}>{o.kev_matches.length}</div></div>
     <div class="stat"><div class="k">Critical</div><div class="v" class:cc={o.counts.critical > 0}>{o.counts.critical}</div></div>
     <div class="stat"><div class="k">High</div><div class="v" class:chg={o.counts.high > 0}>{o.counts.high}</div></div>

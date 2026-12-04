@@ -10,6 +10,6 @@
 
 <style>
   .logo{display:inline-flex;align-items:center;gap:8px;color:var(--acc)}
-  .word{color:var(--fg);font-weight:600;font-size:14px}
+  .word{color:var(--fg);font-weight:600;font-size:15.5px}
   .word b{font-weight:700}
 </style>

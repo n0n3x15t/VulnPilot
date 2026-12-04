@@ -60,7 +60,7 @@
   {#if scope?.error}
     <div class="sect">
       <div class="err">✖ {scope.error}</div>
-      {#if scope.searched.length}<div class="t-mute" style="font-size:12px">Looked in: {scope.searched.join(' · ')}</div>{/if}
+      {#if scope.searched.length}<div class="t-mute" style="font-size:13.5px">Looked in: {scope.searched.join(' · ')}</div>{/if}
       <div class="chips" style="margin-top:6px">
         <span class="field" style="flex:1 1 320px"><input type="text" placeholder="/path/to/scope.yaml" bind:value={pathInput} aria-label="Path to scope.yaml" /></span>
         <button class="btn" onclick={savePath} disabled={!pathInput.trim()}>use this file</button>
@@ -103,7 +103,7 @@
       {#if sel}
         <div class="dcol">
           <h2 class="dtitle">{sel.host}</h2>
-          {#if sel.ownership === 'no token yet' && scope.require_ownership_proof}<div class="t-warn" style="font-size:12px">Scans and recon skip this site until ownership is proven.</div>{/if}
+          {#if sel.ownership === 'no token yet' && scope.require_ownership_proof}<div class="t-warn" style="font-size:13.5px">Scans and recon skip this site until ownership is proven.</div>{/if}
           <dl class="kv">
             <dt>scheme</dt><dd>{sel.scheme}</dd>
             <dt>exposure</dt><dd>{sel.exposure}</dd>
@@ -112,14 +112,14 @@
             <dt>open</dt><dd>{sel.open_total}</dd>
             <dt>last scan</dt><dd>{when(sel.last_scan_at)}</dd>
           </dl>
-          <span class="t-mute" style="font-size:11px">Change these in the scope file; it is re-read on every scan.</span>
+          <span class="t-mute" style="font-size:12.5px">Change these in the scope file; it is re-read on every scan.</span>
         </div>
         <div class="dcol">
           {#if info}
             <span class="lbl">ownership proof · DNS TXT record</span>
-            <span class="t-mute" style="font-size:11px">name</span><pre class="code">{info.record_name}</pre>
-            <span class="t-mute" style="font-size:11px">or, at the parent domain</span><pre class="code">{info.alt_record_name}</pre>
-            <span class="t-mute" style="font-size:11px">value</span><pre class="code t-acc">{info.txt_value}</pre>
+            <span class="t-mute" style="font-size:12.5px">name</span><pre class="code">{info.record_name}</pre>
+            <span class="t-mute" style="font-size:12.5px">or, at the parent domain</span><pre class="code">{info.alt_record_name}</pre>
+            <span class="t-mute" style="font-size:12.5px">value</span><pre class="code t-acc">{info.txt_value}</pre>
           {:else}
             <span class="lbl">ownership proof</span>
             <div class="t-mute">Not required for this site.</div>
@@ -130,7 +130,7 @@
           <div class="chips">
             {#if info}<button class="btn" onclick={() => copy(info!.txt_value)}>copy value</button><button class="btn" onclick={check} disabled={checking}>check DNS now</button>{/if}
           </div>
-          {#if verdict}<div class={verdict.startsWith('verified') ? 't-good' : 't-warn'} style="font-size:12px">{verdict}</div>{/if}
+          {#if verdict}<div class={verdict.startsWith('verified') ? 't-good' : 't-warn'} style="font-size:13.5px">{verdict}</div>{/if}
           <div class="chips" style="margin-top:auto">
             <button class="btn" onclick={() => app.openSite(sel!.host, 'findings')}>findings</button>
             <button class="btn" onclick={() => app.openSite(sel!.host, 'recon')}>recon</button>

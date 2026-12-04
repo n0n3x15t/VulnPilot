@@ -47,8 +47,8 @@
 
   {#if chart.length}
     <section aria-labelledby="tl" style="flex:none;padding:9px 18px 8px;border-bottom:1px solid var(--line);background:var(--bg2)">
-      <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:baseline;margin-bottom:7px;font-size:11px">
-        <h2 id="tl" style="margin:0;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.09em;color:var(--mute)">Open findings after each scan</h2>
+      <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:baseline;margin-bottom:7px;font-size:12.5px">
+        <h2 id="tl" style="margin:0;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.09em;color:var(--mute)">Open findings after each scan</h2>
         <span class="t-dim"><span class="dot" style="background:var(--bar-crit)"></span> critical · <span class="dot" style="background:var(--bar-high)"></span> high · <span class="dot" style="background:var(--bar-med)"></span> medium · <span class="dot" style="background:var(--bar-low)"></span> low/info</span>
       </div>
       <div style="display:flex;align-items:flex-end;gap:5px;height:84px" aria-hidden="true">
@@ -57,7 +57,7 @@
             <span style="flex:1;min-height:0;display:flex;flex-direction:column-reverse;border-radius:3px;overflow:hidden;outline:{selected === r.id ? '1px solid var(--acc)' : 'none'};outline-offset:2px">
               <span style="height:{h(r.counts.critical)};min-height:{r.counts.critical ? 2 : 0}px;background:var(--bar-crit)"></span><span style="height:{h(r.counts.high)};background:var(--bar-high)"></span><span style="height:{h(r.counts.medium)};background:var(--bar-med)"></span><span style="height:{h(r.counts.low + r.counts.info)};background:var(--bar-low)"></span>
             </span>
-            <span style="font-size:9.5px;color:{selected === r.id ? 'var(--acc-text)' : 'var(--mute)'}">#{r.id}</span>
+            <span style="font-size:10.5px;color:{selected === r.id ? 'var(--acc-text)' : 'var(--mute)'}">#{r.id}</span>
           </button>
         {/each}
       </div>
@@ -94,7 +94,7 @@
       <div class="dcol">
         <div class="dhead"><h2 class="dtitle">run #{sel.id} · what changed</h2></div>
         <div class="chips"><span class="t-bad">+{sel.new} new</span><span class="t-good">−{sel.resolved} fixed</span><span class="t-acc">{sel.escalated} worse</span><span class="t-dim">{sel.unverified} not re-checked</span></div>
-        {#each notes as hd (hd.host)}<div class={!hd.assessed ? 't-warn' : 't-mute'} style="font-size:11px">· {hostName(hd.host)}: {!hd.assessed ? 'not assessed, nothing marked fixed' : hd.first_scan ? 'first scan (baseline)' : `${hd.unverified} not re-checked`}</div>{/each}
+        {#each notes as hd (hd.host)}<div class={!hd.assessed ? 't-warn' : 't-mute'} style="font-size:12.5px">· {hostName(hd.host)}: {!hd.assessed ? 'not assessed, nothing marked fixed' : hd.first_scan ? 'first scan (baseline)' : `${hd.unverified} not re-checked`}</div>{/each}
         <div class="chips" style="margin-top:auto"><button class="btn" onclick={() => api.openReport(sel!.id).then((p) => app.say(`opened ${p}`)).catch((e) => app.say(String(e)))}>open report</button></div>
       </div>
       <div class="dcol">

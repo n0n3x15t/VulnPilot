@@ -122,7 +122,7 @@
       {/each}
       <span class="grow"></span>
       <label class="field" style="width:220px"><input type="text" placeholder="filter by name or version" bind:value={q} aria-label="Filter technologies" /></label>
-      <span class="t-mute" style="font-size:11.5px">{rows.length}/{all.length}</span>
+      <span class="t-mute" style="font-size:13px">{rows.length}/{all.length}</span>
     </div>
     <div class="scroll tblzone">
       <table class="tbl fixed">
@@ -183,7 +183,7 @@
   {:else if mode === 'fleet'}
     <div class="fbar">
       <button class="chip" class:on={drift} aria-pressed={drift} onclick={() => (drift = !drift)}>drift or needs action only</button>
-      <span class="t-mute" style="font-size:11.5px">{names.length} technologies across {view.sites.length} sites</span>
+      <span class="t-mute" style="font-size:13px">{names.length} technologies across {view.sites.length} sites</span>
     </div>
     <div class="scroll tblzone">
       <table class="tbl">

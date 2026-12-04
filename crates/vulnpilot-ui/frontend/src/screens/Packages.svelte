@@ -65,17 +65,17 @@
   {#if error}<div class="empty err">✖ {error}</div>{/if}
 
   <div class="fbar" role="group" aria-label="Crawl a website">
-    <span class="lbl" style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute)">crawl site</span>
+    <span class="lbl" style="font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute)">crawl site</span>
     <select class="field sitepick" bind:value={crawlHost} aria-label="Website to crawl">
       {#each targets as t (t.host)}<option value={t.host}>{t.host}</option>{/each}
     </select>
     <label class="chip" title="Most files to download. Text only (html, js, css, json, source maps); GET only; never leaves this host."><input type="number" min="1" max="500" bind:value={maxPages} style="width:54px;margin:0" aria-label="Maximum files" /> files max</label>
     <button class="btn primary" onclick={runCrawl} disabled={crawling || !crawlHost}>{crawling ? 'crawling…' : '▶ crawl + audit'}</button>
-    <span class="t-mute" style="font-size:11.5px">Downloads this in-scope site's text files, then checks the packages it ships. Never leaves the host; package names go to OSV.</span>
+    <span class="t-mute" style="font-size:13px">Downloads this in-scope site's text files, then checks the packages it ships. Never leaves the host; package names go to OSV.</span>
   </div>
   {#if crawl}
     {@const r = crawl.report}
-    <div style="padding:10px 18px;border-bottom:1px solid var(--line);font-size:12px;display:flex;flex-direction:column;gap:5px">
+    <div style="padding:10px 18px;border-bottom:1px solid var(--line);font-size:13.5px;display:flex;flex-direction:column;gap:5px">
       <div><b>{r.host}</b> · {r.pages.length} files · {Math.round(r.total_bytes / 1024)} KB · {r.packages.length} package{r.packages.length === 1 ? '' : 's'} found
         {#if crawl.audit_scan_id}· <span class={crawl.vulnerable ? 't-bad' : 't-good'}>{crawl.vulnerable} vulnerable{crawl.kev ? `, ${crawl.kev} exploited` : ''}</span> · saved as project <b>{r.host} (web)</b>{/if}</div>
       {#if r.mirror_dir}<div class="t-mute">mirror: {r.mirror_dir}</div>{/if}
@@ -94,7 +94,7 @@
       <div class="stat"><div class="k">Vulnerable</div><div class="v chg">{proj.vulnerable}</div></div>
       <div class="stat"><div class="k">Exploited</div><div class="v t-bad">{proj.kev}</div></div>
       <div class="stat"><div class="k">Outdated</div><div class="v t-dim">{proj.outdated}</div></div>
-      <div class="stat"><div class="k">Ecosystems</div><div class="v" style="font-size:13px">{ecos.join(' · ') || '–'}</div></div>
+      <div class="stat"><div class="k">Ecosystems</div><div class="v" style="font-size:14.5px">{ecos.join(' · ') || '–'}</div></div>
     </div>
 
     <div class="fbar" role="group" aria-label="Filters">
@@ -109,7 +109,7 @@
       {#each ecos as e (e)}<button class="chip" class:on={eco === e} onclick={() => (eco = e)}>{e}</button>{/each}
       <span class="grow"></span>
       <label class="field" style="width:200px"><input type="text" bind:value={q} placeholder="package or advisory" aria-label="Search packages" /></label>
-      <span class="t-mute" style="font-size:11.5px">{rows.length}/{proj.rows.length}</span>
+      <span class="t-mute" style="font-size:13px">{rows.length}/{proj.rows.length}</span>
     </div>
 
     <div class="scroll tblzone">

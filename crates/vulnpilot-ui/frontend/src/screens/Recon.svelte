@@ -82,7 +82,7 @@
   <div class="fbar" role="group" aria-label="Recon options">
     {#each TOOLS as t (t.id)}<label class="chip" class:on={picked[t.id]} title={t.hint}><input type="checkbox" bind:checked={picked[t.id]} disabled={busy} style="margin:0" />{t.label}</label>{/each}
   </div>
-  <div class="t-mute" style="padding:6px 18px;border-bottom:1px solid var(--line);font-size:11.5px">Read-only. Same scope check, ownership gate, rate limit and audit log as a scan. One request to the home page feeds HTTP, TLS, Headers and Page. Names and paths it finds are listed, never contacted.{host && targets.find((t) => t.host === host)?.exposure === 'internal' && app.tor?.enabled ? ' Internal host: not reachable over Tor.' : ''}</div>
+  <div class="t-mute" style="padding:6px 18px;border-bottom:1px solid var(--line);font-size:13px">Read-only. Same scope check, ownership gate, rate limit and audit log as a scan. One request to the home page feeds HTTP, TLS, Headers and Page. Names and paths it finds are listed, never contacted.{host && targets.find((t) => t.host === host)?.exposure === 'internal' && app.tor?.enabled ? ' Internal host: not reachable over Tor.' : ''}</div>
   <div class="scroll tblzone">
     {#if error}<div class="empty err">✖ {error}</div>{/if}
     {#if rec}
@@ -92,11 +92,11 @@
         {#each rec.findings as f, i (i)}
           <div style="display:flex;gap:10px;align-items:baseline;padding:8px 18px;border-top:1px solid var(--line2)">
             <Sev sev={f.severity} />
-            <div style="flex:1;min-width:0"><b>{f.title}</b><div class="t-dim" style="font-size:12px;overflow-wrap:anywhere">{f.evidence.note}</div>{#if f.evidence.snippet}<pre class="code" style="margin:4px 0 0;max-height:120px;overflow:auto">{f.evidence.snippet}</pre>{/if}</div>
+            <div style="flex:1;min-width:0"><b>{f.title}</b><div class="t-dim" style="font-size:13.5px;overflow-wrap:anywhere">{f.evidence.note}</div>{#if f.evidence.snippet}<pre class="code" style="margin:4px 0 0;max-height:120px;overflow:auto">{f.evidence.snippet}</pre>{/if}</div>
           </div>
         {:else}<div class="t-good" style="padding:8px 18px">✓ Nothing notable in the public records.</div>{/each}
         {#if rec.urls.length}<details style="padding:6px 18px 10px"><summary class="t-mute" style="cursor:pointer">{rec.urls.length} archived URL(s) (sensitive-looking first)</summary>
-          <table class="tbl fixed" style="font-size:12px;margin-top:6px"><colgroup><col /><col style="width:60px" /><col style="width:110px" /></colgroup><tbody>
+          <table class="tbl fixed" style="font-size:13.5px;margin-top:6px"><colgroup><col /><col style="width:60px" /><col style="width:110px" /></colgroup><tbody>
             {#each rec.urls.slice(0, 100) as u, i (i)}<tr class:hot={!!u.why}><td class="mono ell" title="{u.url}{u.why ? ' — ' + u.why : ''}">{u.url}</td><td class="t-dim">{u.status ?? '?'}</td><td class="t-mute">{u.source}</td></tr>{/each}
           </tbody></table></details>{/if}
       </section>
@@ -110,10 +110,10 @@
           <div style="display:flex;gap:10px;align-items:baseline;padding:8px 16px;border-top:1px solid var(--line2)">
             <Sev sev={f.severity} />
             <div style="flex:1;min-width:0">
-              <div><b>{f.title}</b> <span class="t-mute mono" style="font-size:12px">{f.host}{f.endpoint}</span></div>
-              <div class="t-dim" style="font-size:12px;overflow-wrap:anywhere">{f.evidence.note}</div>
-              {#if f.evidence.snippet}<div class="mono t-mute" style="font-size:11px;overflow-wrap:anywhere">{f.evidence.snippet}</div>{/if}
-              <div class="t-dim" style="font-size:12px">Fix: {f.remediation}</div>
+              <div><b>{f.title}</b> <span class="t-mute mono" style="font-size:13.5px">{f.host}{f.endpoint}</span></div>
+              <div class="t-dim" style="font-size:13.5px;overflow-wrap:anywhere">{f.evidence.note}</div>
+              {#if f.evidence.snippet}<div class="mono t-mute" style="font-size:12.5px;overflow-wrap:anywhere">{f.evidence.snippet}</div>{/if}
+              <div class="t-dim" style="font-size:13.5px">Fix: {f.remediation}</div>
             </div>
           </div>
         {/each}
@@ -125,21 +125,21 @@
         {#if r.dns}
           <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="dns">
             <div class="ph"><h2 id="dns">DNS</h2><span class="hint">{r.tools.includes('dns') && app.tor?.enabled ? 'over Tor (DNS-over-HTTPS)' : 'system resolver'}</span></div>
-            <table class="tbl" style="font-size:12px"><tbody>
+            <table class="tbl" style="font-size:13.5px"><tbody>
               {#each dnsRows as [k, v] (k)}<tr><th scope="row" style="position:static;width:90px;background:transparent">{k}</th><td class="mono" style="white-space:pre-line;color:var(--fg2)">{v || '–'}</td></tr>{/each}
             </tbody></table>
             <div class="ph" style="border-top:1px solid var(--line)"><h2>Mail security</h2></div>
-            <table class="tbl" style="font-size:12px"><tbody>
+            <table class="tbl" style="font-size:13.5px"><tbody>
               {#each mail as [k, v, note] (k)}<tr><th scope="row" style="position:static;width:90px;background:transparent">{k}</th><td class="mono" style="color:var(--fg2)">{v ?? '–'}</td><td class="nw {mailCls(note)}" style="text-align:right">{note}</td></tr>{/each}
             </tbody></table>
-            {#each r.dns.errors as e}<div class="t-warn" style="padding:4px 16px;font-size:12px">{e}</div>{/each}
+            {#each r.dns.errors as e}<div class="t-warn" style="padding:4px 16px;font-size:13.5px">{e}</div>{/each}
           </section>
         {/if}
 
         {#if r.http}
           <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="http">
             <div class="ph"><h2 id="http">HTTP</h2><span class="hint">{r.http.chain.length} hop(s){r.http.status ? ` · final ${r.http.status}` : ''}</span></div>
-            <div class="mono" style="padding:8px 16px;font-size:12px;line-height:1.8;border-bottom:1px solid var(--line2)">
+            <div class="mono" style="padding:8px 16px;font-size:13.5px;line-height:1.8;border-bottom:1px solid var(--line2)">
               {#each r.http.chain as h (h.url)}<div style="overflow-wrap:anywhere"><span class={h.status < 300 ? 't-good' : h.status < 400 ? 't-info' : 't-warn'}>{h.status}</span> {h.url}{#if h.location}<span class="t-mute"> → {h.location}</span>{/if}{#if h.note}<span class="t-warn"> [{h.note}]</span>{/if}</div>{/each}
             </div>
             <dl class="kv" style="padding:10px 16px">
@@ -152,11 +152,11 @@
             </dl>
             {#if r.http.cookie_flags.length}
               <div class="ph" style="border-top:1px solid var(--line)"><h2>Cookies</h2><span class="hint">names and flags only, values are never kept</span></div>
-              <table class="tbl" style="font-size:12px"><thead><tr><th>Name</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th><th>Kind</th></tr></thead><tbody>
+              <table class="tbl" style="font-size:13.5px"><thead><tr><th>Name</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th><th>Kind</th></tr></thead><tbody>
                 {#each r.http.cookie_flags as c (c.name)}<tr><td class="mono">{c.name}</td><td class={c.secure ? 't-good' : 't-bad'}>{c.secure ? 'yes' : 'no'}</td><td class={c.http_only ? 't-good' : 't-warn'}>{c.http_only ? 'yes' : 'no'}</td><td class={c.same_site ? '' : 't-warn'}>{c.same_site ?? 'not set'}</td><td class="t-dim">{c.persistent ? 'persistent' : 'session'}</td></tr>{/each}
               </tbody></table>
             {/if}
-            {#each r.http.errors as e}<div class="t-warn" style="padding:4px 16px;font-size:12px">{e}</div>{/each}
+            {#each r.http.errors as e}<div class="t-warn" style="padding:4px 16px;font-size:13.5px">{e}</div>{/each}
           </section>
         {/if}
 
@@ -171,19 +171,19 @@
                 <dt>Valid</dt><dd>{r.tls.not_before} → {r.tls.not_after}</dd>
                 <dt>Key</dt><dd>{r.tls.key} · {r.tls.signature}</dd>
                 <dt>Covers host</dt><dd class={r.tls.name_match ? 't-good' : 't-bad'}>{r.tls.name_match ? 'yes' : 'no'}</dd>
-                <dt>Serial</dt><dd class="mono" style="font-size:11px">{r.tls.serial}</dd>
+                <dt>Serial</dt><dd class="mono" style="font-size:12.5px">{r.tls.serial}</dd>
               </dl>
               {#if r.tls.warnings.length}<div style="padding:0 16px 8px">{#each r.tls.warnings as w}<div class="t-warn">⚠ {w}</div>{/each}</div>{/if}
               <div class="ph" style="border-top:1px solid var(--line)"><h2>Names on the certificate · {r.tls.sans.length}</h2><span class="hint">listed only, never contacted</span></div>
-              <div class="mono" style="padding:8px 16px;font-size:12px;display:flex;flex-wrap:wrap;gap:6px">{#each r.tls.sans as n (n)}<span class="tag mono">{n}</span>{/each}</div>
+              <div class="mono" style="padding:8px 16px;font-size:13.5px;display:flex;flex-wrap:wrap;gap:6px">{#each r.tls.sans as n (n)}<span class="tag mono">{n}</span>{/each}</div>
             {/if}
           </section>
         {/if}
 
         {#if r.headers}
           <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="hdr">
-            <div class="ph"><h2 id="hdr">Security headers</h2><span class="hint">grade <b class={gradeCls(r.headers.grade)} style="font-size:16px">{r.headers.grade}</b></span></div>
-            <table class="tbl" style="font-size:12px"><tbody>
+            <div class="ph"><h2 id="hdr">Security headers</h2><span class="hint">grade <b class={gradeCls(r.headers.grade)} style="font-size:18px">{r.headers.grade}</b></span></div>
+            <table class="tbl" style="font-size:13.5px"><tbody>
               {#each r.headers.checks as c (c.name)}
                 <tr><td class="mono nw">{c.name}</td><td class="nw {statusCls(c.status)}">{c.status}</td><td><span class="t-dim">{c.note}</span>{#if c.value}<span class="sub mono" style="overflow-wrap:anywhere">{c.value}</span>{/if}</td></tr>
               {/each}
@@ -194,12 +194,12 @@
         {#if r.page}
           <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="pg">
             <div class="ph"><h2 id="pg">Page map</h2><span class="hint">{r.page.forms.length} forms · {r.page.scripts.length} scripts · {r.page.internal_links} internal links</span></div>
-            {#each r.page.notes as n}<div class="t-warn" style="padding:6px 16px;font-size:12px;border-bottom:1px solid var(--line2)">⚠ {n}</div>{/each}
+            {#each r.page.notes as n}<div class="t-warn" style="padding:6px 16px;font-size:13.5px;border-bottom:1px solid var(--line2)">⚠ {n}</div>{/each}
             {#if r.script_changes.length}
               <div style="padding:6px 16px;border-bottom:1px solid var(--line2)">
                 <span class="lbl">Changes since last recon</span>
                 {#each r.script_changes as c, i (i)}
-                  <div class="mono" style="font-size:12px;overflow-wrap:anywhere">
+                  <div class="mono" style="font-size:13.5px;overflow-wrap:anywhere">
                     {#if c.kind === 'added'}<span class="t-bad">+ new {c.third_party ? 'third-party' : 'same-site'}</span> {c.src}{#if !c.integrity}<span class="t-warn"> · no integrity</span>{/if}
                     {:else if c.kind === 'integrity_lost'}<span class="t-warn">! lost integrity</span> {c.src}
                     {:else}<span class="t-mute">− removed</span> {c.src}{/if}
@@ -208,12 +208,12 @@
               </div>
             {/if}
             {#if r.page.forms.length}
-              <table class="tbl" style="font-size:12px"><thead><tr><th>Form action</th><th>Method</th><th>Inputs</th><th>Kind</th></tr></thead><tbody>
+              <table class="tbl" style="font-size:13.5px"><thead><tr><th>Form action</th><th>Method</th><th>Inputs</th><th>Kind</th></tr></thead><tbody>
                 {#each r.page.forms as f, i (i)}<tr><td class="mono">{f.action}</td><td>{f.method}</td><td>{f.inputs}</td><td class={f.password ? 't-acc' : 't-dim'}>{[f.password ? 'login' : '', f.file_upload ? 'file upload' : ''].filter(Boolean).join(', ') || 'other'}</td></tr>{/each}
               </tbody></table>
             {/if}
             {#if r.page.scripts.length}
-              <table class="tbl" style="font-size:12px"><thead><tr><th>Script</th><th>Origin</th><th>Integrity</th></tr></thead><tbody>
+              <table class="tbl" style="font-size:13.5px"><thead><tr><th>Script</th><th>Origin</th><th>Integrity</th></tr></thead><tbody>
                 {#each r.page.scripts as s, i (i)}<tr><td class="mono" style="overflow-wrap:anywhere">{s.src}</td><td class={s.third_party ? 't-acc' : 't-dim'}>{s.third_party ? 'third party' : 'same site'}</td><td class={s.integrity ? 't-good' : s.third_party ? 't-warn' : 't-mute'}>{s.integrity ? 'yes' : 'no'}</td></tr>{/each}
               </tbody></table>
             {/if}
@@ -221,7 +221,7 @@
               <span class="lbl">Other sites referenced · {r.page.external_hosts.length}</span>
               <div style="display:flex;flex-wrap:wrap;gap:6px">{#each r.page.external_hosts as h (h)}<span class="tag mono">{h}</span>{:else}<span class="t-mute">none</span>{/each}</div>
               <span class="lbl" style="margin-top:6px">Linked paths · {r.page.internal_paths.length}</span>
-              <div class="mono t-dim" style="font-size:12px;line-height:1.7">{r.page.internal_paths.join('  ')}</div>
+              <div class="mono t-dim" style="font-size:13.5px;line-height:1.7">{r.page.internal_paths.join('  ')}</div>
             </div>
           </section>
         {/if}
@@ -230,16 +230,16 @@
           <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="fl">
             <div class="ph"><h2 id="fl">Well-known files &amp; methods</h2><span class="hint">paths found here are never fetched</span></div>
             {#each r.files as f (f.path)}
-              <div style="padding:8px 16px;border-bottom:1px solid var(--line2);font-size:12px">
+              <div style="padding:8px 16px;border-bottom:1px solid var(--line2);font-size:13.5px">
                 <div style="display:flex;gap:8px;align-items:baseline"><span class={f.found ? 't-good' : 't-mute'}>{f.found ? '✓' : '·'}</span><span class="mono">{f.path}</span><span class="t-mute">{f.status ?? 'error'}</span></div>
-                {#if f.summary.length}<div class="mono t-dim" style="padding-left:18px;margin-top:3px;font-size:11px;line-height:1.6">{#each f.summary as s}<div style="overflow-wrap:anywhere">{s}</div>{/each}</div>{/if}
+                {#if f.summary.length}<div class="mono t-dim" style="padding-left:18px;margin-top:3px;font-size:12.5px;line-height:1.6">{#each f.summary as s}<div style="overflow-wrap:anywhere">{s}</div>{/each}</div>{/if}
               </div>
             {/each}
             {#if r.methods}
               <div class="sect" style="border-bottom:0">
                 <span class="lbl">Allowed methods (OPTIONS)</span>
                 <div class="chips">{#each r.methods.allow as m (m)}<span class="tag mono {r.methods.risky.includes(m) ? 'warn' : ''}">{m}</span>{:else}<span class="t-mute">not disclosed</span>{/each}</div>
-                {#if r.methods.risky.length}<span class="t-warn" style="font-size:12px">{r.methods.risky.join(', ')} advertised: VulnPilot lists it but never tries it. Check it should be enabled.</span>{/if}
+                {#if r.methods.risky.length}<span class="t-warn" style="font-size:13.5px">{r.methods.risky.join(', ')} advertised: VulnPilot lists it but never tries it. Check it should be enabled.</span>{/if}
               </div>
             {/if}
           </section>
@@ -254,7 +254,7 @@
               <dt>DMARC</dt><dd class={r.email.dmarc_policy === 'reject' ? 't-good' : r.email.dmarc_policy === 'quarantine' ? 't-warn' : r.email.dmarc ? 't-warn' : 't-bad'}>{r.email.dmarc_policy ? `p=${r.email.dmarc_policy}${r.email.dmarc_pct != null && r.email.dmarc_pct < 100 ? ` · ${r.email.dmarc_pct}%` : ''}` : '— none —'}</dd>
               <dt>DKIM</dt><dd>{r.email.dkim_selectors.join(', ') || 'no common selector found'}</dd>
             </dl>
-            {#each r.email.notes as n}<div class="t-warn" style="padding:4px 16px;font-size:12px">{n}</div>{/each}
+            {#each r.email.notes as n}<div class="t-warn" style="padding:4px 16px;font-size:13.5px">{n}</div>{/each}
           </section>
         {/if}
 
@@ -262,7 +262,7 @@
           <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="api">
             <div class="ph"><h2 id="api">API surface</h2><span class="hint">{r.api_spec.length} exposed</span></div>
             {#if r.api_spec.length}
-              <table class="tbl" style="font-size:12px"><tbody>
+              <table class="tbl" style="font-size:13.5px"><tbody>
                 {#each r.api_spec as h (h.path)}<tr><td class="mono">{h.path}</td><td class="nw t-mute">{h.status}</td><td class="t-dim">{h.kind}</td></tr>{/each}
               </tbody></table>
             {:else}<div class="empty" style="padding:16px">No OpenAPI/Swagger document or GraphQL endpoint was reachable.</div>{/if}
@@ -276,7 +276,7 @@
               <dt>CNAME</dt><dd class="mono" style="overflow-wrap:anywhere">{r.takeover.cname.join(' → ') || 'none'}</dd>
               <dt>Provider</dt><dd>{r.takeover.provider ?? 'not a known takeover-prone provider'}</dd>
             </dl>
-            <div class="t-dim" style="padding:0 16px 10px;font-size:12px">{r.takeover.note}</div>
+            <div class="t-dim" style="padding:0 16px 10px;font-size:13.5px">{r.takeover.note}</div>
           </section>
         {/if}
 
@@ -288,7 +288,7 @@
               <div style="display:flex;flex-wrap:wrap;gap:6px">{#each r.js.libraries as l (l)}<span class="tag mono">{l}</span>{:else}<span class="t-mute">none detected</span>{/each}</div>
               {#if r.js.secret_hits.length}<span class="lbl" style="margin-top:8px">Secrets (reported, values redacted)</span><div style="display:flex;flex-wrap:wrap;gap:6px">{#each r.js.secret_hits as s (s)}<span class="tag warn mono">{s}</span>{/each}</div>{/if}
               <span class="lbl" style="margin-top:8px">Endpoints referenced · {r.js.endpoints.length}</span>
-              <div class="mono t-dim" style="font-size:12px;line-height:1.7;overflow-wrap:anywhere">{r.js.endpoints.join('  ') || 'none'}</div>
+              <div class="mono t-dim" style="font-size:13.5px;line-height:1.7;overflow-wrap:anywhere">{r.js.endpoints.join('  ') || 'none'}</div>
             </div>
           </section>
         {/if}
@@ -296,10 +296,10 @@
         {#if r.cors}
           <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="cors">
             <div class="ph"><h2 id="cors">CORS probe</h2><span class="hint">{r.cors.rows.filter((x) => x.verdict === 'reflected').length} of {r.cors.rows.length} origins accepted</span></div>
-            <table class="tbl" style="font-size:12px"><thead><tr><th>Path</th><th>Origin tried</th><th>Server says</th><th>Creds</th></tr></thead><tbody>
+            <table class="tbl" style="font-size:13.5px"><thead><tr><th>Path</th><th>Origin tried</th><th>Server says</th><th>Creds</th></tr></thead><tbody>
               {#each r.cors.rows as c, i (i)}<tr><td class="mono">{c.path}</td><td class="mono ell" title={c.origin}>{c.kind}</td><td class={verdictCls(c.verdict)}>{c.verdict}</td><td class={c.credentials ? 't-bad' : 't-mute'}>{c.credentials ? 'allowed' : '–'}</td></tr>{/each}
             </tbody></table>
-            {#each r.cors.errors as e}<div class="t-warn" style="padding:4px 16px;font-size:12px">{e}</div>{/each}
+            {#each r.cors.errors as e}<div class="t-warn" style="padding:4px 16px;font-size:13.5px">{e}</div>{/each}
           </section>
         {/if}
 
@@ -311,9 +311,9 @@
                 <dt>URL</dt><dd class="mono" style="overflow-wrap:anywhere">{r.favicon.url}</dd>
                 <dt>mmh3</dt><dd class="mono">{r.favicon.mmh3}</dd>
                 <dt>Search</dt><dd class="mono t-acc">{r.favicon.shodan_query}</dd>
-                <dt>SHA-256</dt><dd class="mono" style="font-size:11px;overflow-wrap:anywhere">{r.favicon.sha256}</dd>
+                <dt>SHA-256</dt><dd class="mono" style="font-size:12.5px;overflow-wrap:anywhere">{r.favicon.sha256}</dd>
               </dl>
-              <div class="t-mute" style="padding:0 16px 10px;font-size:11.5px">Paste the search into Shodan or FOFA to find other hosts serving the same icon: forgotten copies of your site, or the product behind a login.</div>
+              <div class="t-mute" style="padding:0 16px 10px;font-size:13px">Paste the search into Shodan or FOFA to find other hosts serving the same icon: forgotten copies of your site, or the product behind a login.</div>
             {:else}<div class="empty" style="padding:16px">{r.favicon.note ?? 'No icon found.'}</div>{/if}
           </section>
         {/if}

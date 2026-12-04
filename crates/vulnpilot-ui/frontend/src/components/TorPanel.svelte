@@ -34,15 +34,15 @@
     <label style="display:flex;flex-direction:column;gap:6px"><span class="lbl">SOCKS address (this machine only; Tor Browser uses 127.0.0.1:9150)</span>
       <span class="field"><input type="text" bind:value={socks} disabled={busy || on} aria-label="Tor SOCKS address" spellcheck="false" /></span></label>
   {:else}
-    <div class="t-mute" style="font-size:12px">Runs the Tor protocol inside VulnPilot, nothing to install. The first connection can take up to a minute.</div>
+    <div class="t-mute" style="font-size:13.5px">Runs the Tor protocol inside VulnPilot, nothing to install. The first connection can take up to a minute.</div>
   {/if}
   {#if st && st.state !== 'off'}
     <div class={st.state === 'ready' ? 't-good' : st.state === 'error' ? 't-bad' : 't-warn'}>{st.state === 'ready' ? '✓' : st.state === 'error' ? '✖' : '◐'} {st.message}</div>
     {#if st.state === 'connecting'}<div class="bar"><span style="width:{Math.max(4, st.progress * 100)}%"></span></div>{/if}
-    {#if st.socks}<div class="t-mute mono" style="font-size:11px">local proxy {st.socks}</div>{/if}
+    {#if st.socks}<div class="t-mute mono" style="font-size:12.5px">local proxy {st.socks}</div>{/if}
   {/if}
   {#if error}<div class="err" role="alert">✖ {error}</div>{/if}
-  <div class="t-mute" style="font-size:12px">Tor hides your IP address from the target. Scope, ownership proof, rate limits and the audit log still apply. Local and private addresses cannot be reached over Tor and are skipped. Some sites block Tor.</div>
+  <div class="t-mute" style="font-size:13.5px">Tor hides your IP address from the target. Scope, ownership proof, rate limits and the audit log still apply. Local and private addresses cannot be reached over Tor and are skipped. Some sites block Tor.</div>
   {#snippet footer()}
     <button class="btn" onclick={() => (app.torOpen = false)}>Close</button>
     {#if on}<button class="btn danger" onclick={() => apply(false)} disabled={busy}>Turn off</button>

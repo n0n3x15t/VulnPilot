@@ -34,7 +34,7 @@
 <svelte:window onkeydown={onKey} />
 
 <Dialog title="Theme" onclose={cancel}>
-  <div class="t-mute" style="font-size:12px">↑ ↓ preview · Enter keep · Esc cancel</div>
+  <div class="t-mute" style="font-size:13.5px">↑ ↓ preview · Enter keep · Esc cancel</div>
   <div role="listbox" aria-label="Themes" class="themes">
     {#each families as f (f.name)}
       <div class="fam">
@@ -54,12 +54,12 @@
 
 <style>
   .themes { display: flex; flex-direction: column; gap: 12px; }
-  .famname { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--mute); font-weight: 700; margin-bottom: 5px; }
+  .famname { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--mute); font-weight: 700; margin-bottom: 5px; }
   .famrow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .famrow:has(.opt:only-child) { grid-template-columns: 1fr; }
   .opt { min-height: 46px; }
   .swatch { width: 26px; height: 26px; border-radius: 7px; border: 2px solid; flex: none; display: grid; place-items: center; }
   .swatch i { width: 10px; height: 10px; border-radius: 3px; display: block; }
   .lab { flex: 1; min-width: 0; }
-  .lab b { font-size: 12.5px; }
+  .lab b { font-size: 14px; }
 </style>
