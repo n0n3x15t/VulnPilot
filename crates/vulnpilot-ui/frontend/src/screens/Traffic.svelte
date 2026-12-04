@@ -20,7 +20,7 @@
   let follow = $state(true);
   let portInput = $state('');
   let confirmRemove = $state(false);
-  let listBox: HTMLDivElement | undefined = $state();
+  let listBox: HTMLElement | undefined = $state();
 
   async function refresh() {
     try { status = await api.trafficStatus(); portInput ||= String(status.settings.port); } catch (e) { error = String(e); }
@@ -147,8 +147,9 @@
     </aside>
   </div>
 {:else}
+<div class="fill">
   <div class="top">
-    <h1>Traffic</h1>
+    <h1>traffic</h1>
     {#if status.running}<span class="tag warn" style="display:inline-flex;align-items:center;gap:6px"><span class="dot acc"></span>capturing · proxy {status.address}</span>
     {:else}<span class="tag">paused</span>{/if}
     <span class="meta">read-only · only your in-scope websites are recorded{app.tor?.enabled ? ' · upstream via Tor' : ''}</span>
@@ -161,7 +162,7 @@
     </div>
   </div>
   {#if error}<div class="sect err" role="alert">✖ {error}</div>{/if}
-  {#if status.counters.not_covered.length}<div class="alertbar" style="background:var(--warn-bg);border-color:var(--line);color:var(--fg)">Not decrypted because the certificate predates them: {status.counters.not_covered.join(', ')}. <button class="btn" style="margin-left:auto" onclick={() => (showSetup = true)}>Recreate certificate</button></div>{/if}
+  {#if status.counters.not_covered.length}<div class="sect t-warn" style="flex:none;display:flex;gap:10px;align-items:center">Not decrypted because the certificate predates them: {status.counters.not_covered.join(', ')}. <button class="btn" style="margin-left:auto" onclick={() => (showSetup = true)}>Recreate certificate</button></div>{/if}
 
   <div class="stats">
     <div class="stat"><div class="k">Recorded</div><div class="v">{status.counters.recorded}</div><div class="s">in-scope requests</div></div>
@@ -172,20 +173,20 @@
     <div class="stat"><div class="k">Certificate</div><div class="v" class:t-good={status.ca.trusted === true} class:t-warn={status.ca.trusted === false} style="font-size:15px">{status.ca.trusted === true ? 'trusted' : status.ca.trusted === false ? 'not trusted' : status.ca.exists ? 'created' : 'missing'}</div></div>
   </div>
 
-  <div class="chips" style="padding:10px 16px;border-bottom:1px solid var(--line)">
+  <div class="fbar" role="group" aria-label="Filters">
     <button class="chip" class:on={siteFilter === 'all'} onclick={() => (siteFilter = 'all')}>all in scope</button>
     {#each sites as s (s)}<button class="chip mono" class:on={siteFilter === s} onclick={() => (siteFilter = s)}>{s}</button>{/each}
-    <span class="t-mute" style="margin:0 4px">|</span>
+    <span class="sep"></span>
     {#each [['all', 'everything'], ['api', 'API / JSON'], ['documents', 'pages'], ['errors', 'errors'], ['issues', 'with issues']] as [k, l] (k)}
       <button class="chip" class:on={kind === k} aria-pressed={kind === k} onclick={() => (kind = k as typeof kind)}>{l}</button>
     {/each}
-    <label class="chip" class:on={follow} style="margin-left:auto"><input type="checkbox" bind:checked={follow} style="margin:0" />follow</label>
+    <span class="grow"></span><label class="chip" class:on={follow}><input type="checkbox" bind:checked={follow} style="margin:0" />follow</label>
   </div>
 
-  <div class="split">
-    <section class="pane grow" aria-label="Requests">
-      <div class="scroll" bind:this={listBox} style="max-height:calc(100vh - 260px)">
-        <table class="tbl" style="font-size:12px">
+    <section class="tblzone scroll" aria-label="Requests" bind:this={listBox}>
+      <div>
+        <table class="tbl fixed">
+          <colgroup><col style="width:52px" /><col style="width:74px" /><col style="width:70px" /><col style="width:58px" /><col style="width:20%" /><col /><col style="width:64px" /><col style="width:76px" /><col style="width:60px" /><col style="width:90px" /></colgroup>
           <thead><tr><th>#</th><th>Time</th><th>Method</th><th>Status</th><th>Site</th><th>Path</th><th>Type</th><th class="num">Size</th><th class="num">ms</th><th>Issues</th></tr></thead>
           <tbody>
             {#each shown as r (r.id)}
@@ -194,8 +195,8 @@
                 <td class="mono t-mute nw">{time(r.at)}</td>
                 <td class="mono {mCls(r.method)}">{r.method}</td>
                 <td class="mono {sCls(r.status)}">{r.status}</td>
-                <td class="mono t-dim nw">{r.site}</td>
-                <td class="mono" style="overflow-wrap:anywhere">{r.path}</td>
+                <td class="mono t-dim ell">{r.site}</td>
+                <td class="mono ell" title={r.path}>{r.path}</td>
                 <td class="t-dim">{r.kind}</td>
                 <td class="num mono t-dim nw">{size(r.size)}</td>
                 <td class="num mono t-dim">{r.duration_ms}</td>
@@ -208,7 +209,7 @@
       </div>
     </section>
 
-    <aside class="pane inspector" aria-label="Request detail" style="max-width:520px;flex-basis:440px">
+    <section class="dock" style="display:flex;flex-direction:column;grid-template-columns:none;overflow:auto" aria-label="Request detail">
       {#if entry}
         {@const x = entry}
         <div class="sect">
@@ -262,6 +263,6 @@
         </div>
         <div class="sect t-dim" style="font-size:12px;border-top:1px solid var(--line);border-bottom:0;display:block;padding-bottom:72px"><p style="margin:0;line-height:1.5"><b style="color:var(--fg)">{status.counters.passed_through}</b> connections to <b style="color:var(--fg)">{status.counters.other_sites}</b> other sites passed straight through: not decrypted, not recorded. Captures are kept {status.settings.retention_days} days.</p></div>
       {/if}
-    </aside>
-  </div>
+    </section>
+</div>
 {/if}

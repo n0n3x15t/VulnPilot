@@ -1,9 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { app } from '../lib/app.svelte';
-  import { buildSites } from '../lib/sites';
   import type { ReconReport, ReconTool, TargetRow } from '../lib/types';
-  import SiteList from '../components/SiteList.svelte';
   import Sev from '../components/Sev.svelte';
 
   const TOOLS: { id: ReconTool; label: string; hint: string }[] = [
@@ -27,7 +25,6 @@
   let error = $state<string | null>(null);
 
   $effect(() => { app.version; api.targets().then((t) => (targets = t)).catch((e) => (error = String(e))); });
-  const sites = $derived(buildSites(targets, []));
   const host = $derived(app.reconSite && targets.some((t) => t.host === app.reconSite) ? app.reconSite : targets[0]?.host ?? null);
   const current = $derived(host ? reports[host] ?? null : null);
   const r = $derived(current?.r ?? null);
@@ -59,25 +56,23 @@
   const mailCls = (note: string) => (/missing/.test(note) ? 't-bad' : /monitor|soft|permissive|not published/.test(note) ? 't-warn' : 't-good');
 </script>
 
-<div class="split" style="flex:1">
-  <aside class="pane rail" aria-label="Websites">
-    <div class="ph" style="background:var(--panel);min-height:52px"><h2>Websites</h2><span class="hint">last recon</span></div>
-    <SiteList {sites} selected={host ?? ''} showAll={false} onpick={(id) => (app.reconSite = id)} sub={(s) => (reports[s.id] ? `recon at ${reports[s.id].at}` : s.target?.exposure === 'internal' && app.tor?.enabled ? 'internal: not reachable over Tor' : 'not run yet')} />
-  </aside>
-
-  <div class="pane grow" style="flex:999 1 700px">
-    <div class="top">
-      <h1><span class="t-mute" style="font-weight:500">Recon ·</span> <span class="mono">{host ?? 'no website'}</span></h1>
-      {#if current}<span class="meta">ran {current.at} · {(current.ms / 1000).toFixed(1)}s{r?.stopped ? ' · stopped early' : ''}</span>{/if}
-      <div class="right">
-        <div class="chips" role="group" aria-label="Tools">
-          {#each TOOLS as t (t.id)}<label class="chip" class:on={picked[t.id]} title={t.hint}><input type="checkbox" bind:checked={picked[t.id]} disabled={busy} style="margin:0" />{t.label}</label>{/each}
-        </div>
-        <button class="btn primary" onclick={run} disabled={busy || !host || !any}>{busy ? 'Running…' : current ? 'Run again' : 'Run recon'}</button>
-      </div>
+<div class="fill">
+  <div class="top">
+    <h1>recon<span class="dim">· {host ?? 'no website'}</span></h1>
+    {#if current}<span class="tag">ran {current.at} · {(current.ms / 1000).toFixed(1)}s{r?.stopped ? ' · stopped early' : ''}</span>{/if}
+    <div class="right">
+      <button class="btn primary" onclick={run} disabled={busy || !host || !any}>{busy ? 'running…' : current ? '▶ run again' : '▶ run recon'}</button>
     </div>
-    <div class="t-mute" style="padding:8px 16px;border-bottom:1px solid var(--line);font-size:12px">Read-only. Same scope check, ownership gate, rate limit and audit log as a scan. One request to the home page feeds HTTP, TLS, Headers and Page. Names and paths it finds are listed, never contacted.</div>
-
+  </div>
+  <div class="fbar" role="group" aria-label="Recon options">
+    <select class="field sitepick" value={host ?? ''} onchange={(e) => (app.reconSite = (e.currentTarget as HTMLSelectElement).value)} aria-label="Website">
+      {#each targets as t (t.host)}<option value={t.host}>{t.host}{reports[t.host] ? ` · ran ${reports[t.host].at}` : ''}</option>{/each}
+    </select>
+    <span class="sep"></span>
+    {#each TOOLS as t (t.id)}<label class="chip" class:on={picked[t.id]} title={t.hint}><input type="checkbox" bind:checked={picked[t.id]} disabled={busy} style="margin:0" />{t.label}</label>{/each}
+  </div>
+  <div class="t-mute" style="padding:6px 18px;border-bottom:1px solid var(--line);font-size:11.5px">Read-only. Same scope check, ownership gate, rate limit and audit log as a scan. One request to the home page feeds HTTP, TLS, Headers and Page. Names and paths it finds are listed, never contacted.{host && targets.find((t) => t.host === host)?.exposure === 'internal' && app.tor?.enabled ? ' Internal host: not reachable over Tor.' : ''}</div>
+  <div class="scroll tblzone">
     {#if error}<div class="empty err">✖ {error}</div>{/if}
     {#if !r && !error}<div class="empty" style="padding:32px 16px">{busy ? 'Running…' : 'Choose the tools above and press Run recon.'}</div>{/if}
 

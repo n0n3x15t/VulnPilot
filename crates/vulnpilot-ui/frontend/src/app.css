@@ -273,3 +273,6 @@ td.ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:1000px){.dock{grid-template-columns:1fr;height:46vh}.dcol{border-right:0;border-bottom:1px solid var(--line)}}
 
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+.dcol .line{padding:4px 0}
+.dcol .line .id{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcol .line .at{flex:none;max-width:40%}
