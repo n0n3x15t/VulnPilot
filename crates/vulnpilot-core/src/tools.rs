@@ -92,6 +92,8 @@ pub const TOOLS: &[ExtTool] = &[
         summary: "detect a WAF / CDN in front of the site", install: "pipx install wafw00f (or pip install wafw00f)" },
     ExtTool { id: "katana", bin: "katana", intensity: Intensity::Passive, kind: Kind::Url, via_scan: false,
         summary: "crawl the site (GET only) and list reachable URLs", install: "brew install katana (or go install github.com/projectdiscovery/katana/cmd/katana@latest)" },
+    ExtTool { id: "screenshot", bin: "chromium", intensity: Intensity::Passive, kind: Kind::Url, via_scan: false,
+        summary: "headless-browser screenshot; only this host can be reached (all other names fail to resolve)", install: "install Chromium or Google Chrome (brew install --cask chromium / apt install chromium)" },
     // ---- active: scanning ----------------------------------------------------------------------------------
     ExtTool { id: "naabu", bin: "naabu", intensity: Intensity::Active, kind: Kind::HostPort, via_scan: false,
         summary: "fast TCP connect port scan (top ports)", install: "brew install naabu (or go install github.com/projectdiscovery/naabu/v2/cmd/naabu@latest)" },
@@ -105,6 +107,8 @@ pub const TOOLS: &[ExtTool] = &[
         summary: "reflected-XSS parameter analysis", install: "brew install dalfox (or go install github.com/hahwul/dalfox/v2@latest)" },
     ExtTool { id: "nikto", bin: "nikto", intensity: Intensity::Active, kind: Kind::Url, via_scan: false,
         summary: "web server misconfiguration and known-issue scan", install: "brew install nikto (or apt install nikto)" },
+    ExtTool { id: "testssl", bin: "testssl.sh", intensity: Intensity::Active, kind: Kind::HostPort, via_scan: false,
+        summary: "TLS protocols, ciphers and known attacks (Heartbleed, ROBOT, POODLE, …); sends many handshakes", install: "brew install testssl (or apt install testssl.sh)" },
     ExtTool { id: "sqlmap", bin: "sqlmap", intensity: Intensity::Active, kind: Kind::Url, via_scan: false,
         summary: "SQL-injection DETECTION only (level 1, risk 1, no data access)", install: "brew install sqlmap (or pip install sqlmap)" },
     // ---- integrated through the scan proxy -----------------------------------------------------------------
@@ -116,13 +120,33 @@ pub fn by_id(id: &str) -> Option<&'static ExtTool> {
     TOOLS.iter().find(|t| t.id.eq_ignore_ascii_case(id))
 }
 
-/// Is the binary on `PATH`? (no execution, just a lookup)
+/// Names a tool may be installed under (distros and Homebrew differ). Absolute paths are tried as given.
+fn candidates(bin: &str) -> Vec<&str> {
+    match bin {
+        "testssl.sh" => vec!["testssl.sh", "testssl"],
+        "chromium" => vec![
+            "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ],
+        b => vec![b],
+    }
+}
+
+/// Where the binary is, if it is on `PATH` (no execution, just a lookup).
+pub fn resolve(bin: &str) -> Option<PathBuf> {
+    candidates(bin).into_iter().find_map(which)
+}
+
+/// Is the binary on `PATH`?
 pub fn installed(bin: &str) -> bool {
-    which(bin).is_some()
+    resolve(bin).is_some()
 }
 
 fn which(bin: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
+    if std::path::Path::new(bin).is_absolute() {
+        return std::path::Path::new(bin).is_file().then(|| PathBuf::from(bin));
+    }
     for dir in std::env::split_paths(&path) {
         let cand = dir.join(bin);
         if cand.is_file() {
@@ -149,6 +173,8 @@ pub enum Refusal {
     NeedsActive(String),
     TorMode,
     ViaScan(String),
+    /// A local-folder tool was pointed at something that is not a readable directory.
+    BadFolder(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -165,6 +191,7 @@ impl std::fmt::Display for Refusal {
                 "this tool sends active payloads: run with --active and set active_ok: true for {h} in the scope file"
             ),
             Refusal::TorMode => write!(f, "external tools are disabled in Tor mode (they would not route through Tor); turn Tor off to run them"),
+            Refusal::BadFolder(p) => write!(f, "{p} is not a readable folder"),
             Refusal::ViaScan(id) => write!(f, "{id} runs inside the scan through the scope proxy — use `scan` (it is on by default; --no-nuclei turns it off)"),
         }
     }
@@ -220,6 +247,8 @@ pub struct Outcome {
     pub facts: Vec<String>,
     /// First lines of stderr when the tool errored, for the operator.
     pub note: Option<String>,
+    /// Files the tool produced that are worth opening (a screenshot).
+    pub artifacts: Vec<String>,
 }
 
 /// How a run is bounded. `timeout` kills a stuck tool; `rate` feeds each tool's own rate-limit flag.
@@ -228,11 +257,13 @@ pub struct RunOptions {
     pub rate_per_sec: u32,
     pub audit_log: Option<PathBuf>,
     pub timeout: Duration,
+    /// Where screenshots are kept (default: a `vulnpilot-shots` folder in the system temp dir).
+    pub out_dir: Option<PathBuf>,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
-        RunOptions { rate_per_sec: 10, audit_log: None, timeout: Duration::from_secs(300) }
+        RunOptions { rate_per_sec: 10, audit_log: None, timeout: Duration::from_secs(300), out_dir: None }
     }
 }
 
@@ -281,13 +312,154 @@ fn argv(tool: &ExtTool, e: &HostEntry, rate: u32) -> (Vec<String>, Option<String
         "nikto" => (vec![s("-h"), t, s("-nointeractive"), s("-maxtime"), s("280s"), s("-Tuning"), s("123bde"), s("-ask"), s("no")], None, false),
         // sqlmap: DETECTION ONLY. level 1 / risk 1, techniques B(oolean)E(rror)U(nion)T(ime) — NO stacked
         // queries (S), no --dump, no --os-*. --batch answers prompts with safe defaults; nothing is modified.
+        // TLS audit. Output goes to a JSON file (the human report on stdout is discarded). One IP only; a
+        // 1 s pause between queries when the scope rate is 1/s or lower.
+        "testssl" => {
+            let mut a = vec![s("--jsonfile"), s("@OUTFILE@"), s("--quiet"), s("--color"), s("0"), s("--warnings"), s("off"), s("--ip"), s("one"), s("--connect-timeout"), s("10"), s("--openssl-timeout"), s("10")];
+            if rate_n <= 1 {
+                a.extend([s("--sleep"), s("1")]);
+            }
+            a.push(t);
+            (a, None, false)
+        }
+        // Headless browser, confined to this one host: a fresh empty profile (no cookies or logins), every
+        // other host name fails to resolve (MAP * ~NOTFOUND), and any other route goes to a dead proxy, so
+        // third-party scripts, trackers and CDNs are never contacted.
+        "screenshot" => (
+            [
+                if running_as_root() { vec![s("--no-sandbox")] } else { vec![] },
+                vec![
+                s("--headless"), s("--disable-gpu"), s("--hide-scrollbars"), s("--mute-audio"), s("--no-first-run"), s("--disable-extensions"), s("--disable-sync"),
+                s("--disable-component-update"), s("--disable-background-networking"), s("--disable-default-apps"), s("--window-size=1366,900"), s("--virtual-time-budget=10000"),
+                s("--user-data-dir=@PROFILE@"), s("--proxy-server=http://127.0.0.1:9"), format!("--proxy-bypass-list={}", e.hostname()),
+                format!("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {}", e.hostname()), s("--screenshot=@SHOT@"), t,
+                ],
+            ]
+            .concat(),
+            None,
+            false,
+        ),
         "sqlmap" => (vec![s("-u"), t, s("--batch"), s("--level=1"), s("--risk=1"), s("--technique=BEUT"), s("--smart"), s("--disable-coloring"), s("--flush-session"), s("--crawl=0"), s("--answers=quit=N,crack=N,dict=N,continue=Y,follow=N")], None, false),
         _ => (vec![t], None, false),
     }
 }
 
+/// Chrome refuses to start as root without `--no-sandbox` (typical in containers). Only Linux needs this.
+fn running_as_root() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self").map(|m| m.uid() == 0).unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 fn delay_ms(rate: u32) -> String {
     (1000u32 / rate.max(1)).to_string()
+}
+
+/// A scratch directory for one run (JSON report, throw-away browser profile), removed when dropped.
+struct Scratch {
+    dir: PathBuf,
+}
+impl Scratch {
+    fn new() -> Scratch {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("vulnpilot-run-{}-{nanos}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        Scratch { dir }
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// What a spawned process left behind.
+struct Spawned {
+    stdout: String,
+    stderr: String,
+    exit_ok: bool,
+    timed_out: bool,
+}
+
+/// Spawn `bin`, feed `stdin`, capture output, enforce the timeout. The one place a tool process is started.
+async fn spawn_collect(bin: &std::path::Path, args: &[String], stdin: Option<String>, timeout: Duration) -> Option<Spawned> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut child = cmd.spawn().ok()?;
+    if let (Some(mut si), Some(text)) = (child.stdin.take(), stdin) {
+        let _ = si.write_all(text.as_bytes()).await;
+        let _ = si.write_all(b"\n").await;
+        drop(si);
+    } else {
+        drop(child.stdin.take());
+    }
+    let mut out = child.stdout.take()?;
+    let mut err = child.stderr.take()?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let collect = async {
+        let _ = tokio::try_join!(out.read_to_end(&mut stdout), err.read_to_end(&mut stderr));
+        child.wait().await
+    };
+    let (exit_ok, timed_out) = match tokio::time::timeout(timeout, collect).await {
+        Ok(Ok(status)) => (status.success(), false),
+        Ok(Err(_)) => (false, false),
+        Err(_) => (false, true),
+    };
+    Some(Spawned { stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: String::from_utf8_lossy(&stderr).into_owned(), exit_ok, timed_out })
+}
+
+fn file_safe(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
+}
+
+/// Fill the `@…@` placeholders in `args` and report which were used.
+struct Fill {
+    scratch: Scratch,
+    wordlist: Option<TempFile>,
+    outfile: Option<PathBuf>,
+    shot: Option<PathBuf>,
+}
+
+fn fill(args: &mut [String], wants_wordlist: bool, label: &str, opts: &RunOptions) -> Fill {
+    let scratch = Scratch::new();
+    let wordlist = wants_wordlist.then(write_wordlist);
+    let mut f = Fill { scratch, wordlist, outfile: None, shot: None };
+    for a in args.iter_mut() {
+        if a.contains("@WORDLIST@") {
+            if let Some(w) = &f.wordlist {
+                *a = a.replace("@WORDLIST@", &w.path.to_string_lossy());
+            }
+        }
+        if a.contains("@OUTFILE@") {
+            let p = f.scratch.dir.join("out.json");
+            *a = a.replace("@OUTFILE@", &p.to_string_lossy());
+            f.outfile = Some(p);
+        }
+        if a.contains("@PROFILE@") {
+            let p = f.scratch.dir.join("profile");
+            *a = a.replace("@PROFILE@", &p.to_string_lossy());
+        }
+        if a.contains("@SHOT@") {
+            let dir = opts.out_dir.clone().unwrap_or_else(|| std::env::temp_dir().join("vulnpilot-shots"));
+            let _ = std::fs::create_dir_all(&dir);
+            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let p = dir.join(format!("{}-{secs}.png", file_safe(label)));
+            *a = a.replace("@SHOT@", &p.to_string_lossy());
+            f.shot = Some(p);
+        }
+    }
+    f
+}
+
+fn stderr_note(stderr: &str) -> Option<String> {
+    Some(stderr.lines().filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" / ")).filter(|s| !s.is_empty())
 }
 
 /// Run `tool` against `host`. Gates are re-checked here (defence in depth) and the ownership token is
@@ -306,16 +478,8 @@ pub async fn run(
     let entry = scope.find_host(host).ok_or_else(|| Refusal::NotInScope(host.to_string()))?.clone();
 
     let (mut args, stdin, wants_wordlist) = argv(tool, &entry, opts.rate_per_sec);
-    let mut wordlist_file: Option<TempFile> = None;
-    if wants_wordlist {
-        let f = write_wordlist();
-        for a in &mut args {
-            if a == "@WORDLIST@" {
-                *a = f.path.to_string_lossy().into_owned();
-            }
-        }
-        wordlist_file = Some(f);
-    }
+    let filled = fill(&mut args, wants_wordlist, entry.hostname(), opts);
+    let bin = resolve(tool.bin).ok_or_else(|| Refusal::NotInstalled(tool.id.to_string()))?;
 
     let command = format!("{} {}", tool.bin, args.join(" "));
     let audit = AuditLog::open(opts.audit_log.as_deref()).ok();
@@ -324,47 +488,108 @@ pub async fn run(
     }
 
     let started = Instant::now();
-    let mut cmd = Command::new(tool.bin);
-    cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(_) => return Err(Refusal::NotInstalled(tool.id.to_string())),
+    let Some(sp) = spawn_collect(&bin, &args, stdin, opts.timeout).await else {
+        return Err(Refusal::NotInstalled(tool.id.to_string()));
     };
-    if let (Some(mut si), Some(text)) = (child.stdin.take(), stdin) {
-        let _ = si.write_all(text.as_bytes()).await;
-        let _ = si.write_all(b"\n").await;
-        drop(si);
-    } else {
-        drop(child.stdin.take());
-    }
-    let mut out = child.stdout.take().unwrap();
-    let mut err = child.stderr.take().unwrap();
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-
-    let collect = async {
-        let _ = tokio::try_join!(out.read_to_end(&mut stdout), err.read_to_end(&mut stderr));
-        child.wait().await
-    };
-    let (exit_ok, timed_out) = match tokio::time::timeout(opts.timeout, collect).await {
-        Ok(Ok(status)) => (status.success(), false),
-        Ok(Err(_)) => (false, false),
-        Err(_) => (false, true),
-    };
-    drop(wordlist_file);
-
     let duration_ms = started.elapsed().as_millis() as u64;
-    let stdout = String::from_utf8_lossy(&stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&stderr).into_owned();
-    let (findings, facts) = parse(tool, &entry, &stdout);
-    if let Some(a) = &audit {
-        a.record(tool.id, entry.hostname(), &target(tool, &entry), ID, if timed_out { "TIMEOUT" } else if exit_ok { "OK" } else { "ERROR" });
-    }
-    let note = (!exit_ok && findings.is_empty() && facts.is_empty())
-        .then(|| stderr.lines().filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" / "))
-        .filter(|s| !s.is_empty());
 
-    Ok(Outcome { command, duration_ms, exit_ok, timed_out, findings, facts, note })
+    // Tools that write a report file: the file, not stdout, is what gets parsed.
+    let mut stdout = sp.stdout.clone();
+    if let Some(p) = &filled.outfile {
+        if let Ok(text) = std::fs::read_to_string(p) {
+            stdout = text;
+        }
+    }
+    let (findings, mut facts) = parse(tool, &entry, &stdout);
+    let mut artifacts = Vec::new();
+    if let Some(p) = &filled.shot {
+        match std::fs::metadata(p) {
+            Ok(m) if m.len() > 0 => {
+                facts.push(format!("screenshot saved: {} ({} KB)", p.display(), m.len().div_ceil(1024)));
+                artifacts.push(p.to_string_lossy().into_owned());
+            }
+            _ => facts.push("no screenshot was produced (the page may not have loaded)".to_string()),
+        }
+    }
+    if let Some(a) = &audit {
+        a.record(tool.id, entry.hostname(), &target(tool, &entry), ID, if sp.timed_out { "TIMEOUT" } else if sp.exit_ok { "OK" } else { "ERROR" });
+    }
+    let note = (!sp.exit_ok && findings.is_empty() && artifacts.is_empty() && facts.iter().all(|f| f.starts_with("no screenshot"))).then(|| stderr_note(&sp.stderr)).flatten();
+    drop(filled);
+
+    Ok(Outcome { command, duration_ms, exit_ok: sp.exit_ok, timed_out: sp.timed_out, findings, facts, note, artifacts })
+}
+
+// ---- local-folder tools (gitleaks, trivy, grype) -------------------------------------------------------------
+
+/// A tool that reads a folder of YOUR code, not a host: no target, no scope entry, nothing on the network to
+/// protect, so no ownership gate. `network` marks the ones that download a vulnerability database (trivy,
+/// grype); those are refused in Tor mode like every other external tool, since they would not route through it.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct LocalTool {
+    pub id: &'static str,
+    pub bin: &'static str,
+    pub summary: &'static str,
+    pub install: &'static str,
+    pub network: bool,
+}
+
+pub const LOCAL_TOOLS: &[LocalTool] = &[
+    LocalTool { id: "gitleaks", bin: "gitleaks", network: false, summary: "committed secrets in a project folder (values are always redacted)", install: "brew install gitleaks (or go install github.com/gitleaks/gitleaks/v8@latest)" },
+    LocalTool { id: "trivy", bin: "trivy", network: true, summary: "vulnerable packages, risky config and secrets in a project folder", install: "brew install trivy (or apt install trivy)" },
+    LocalTool { id: "grype", bin: "grype", network: true, summary: "vulnerable packages in a project folder (offline DB after the first update)", install: "brew install grype (or curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh)" },
+];
+
+pub fn local_by_id(id: &str) -> Option<&'static LocalTool> {
+    LOCAL_TOOLS.iter().find(|t| t.id.eq_ignore_ascii_case(id))
+}
+
+fn local_argv(tool: &LocalTool, dir: &std::path::Path) -> Vec<String> {
+    let d = dir.to_string_lossy().into_owned();
+    let s = |x: &str| x.to_string();
+    match tool.id {
+        // --redact: the secret value is never even written to the report file.
+        "gitleaks" => vec![s("detect"), s("--source"), d, s("--no-git"), s("--no-banner"), s("--redact"), s("--exit-code"), s("0"), s("--report-format"), s("json"), s("--report-path"), s("@OUTFILE@")],
+        "trivy" => vec![s("fs"), s("--quiet"), s("--format"), s("json"), s("--scanners"), s("vuln,misconfig,secret"), d],
+        "grype" => vec![format!("dir:{d}"), s("-o"), s("json"), s("-q")],
+        _ => vec![d],
+    }
+}
+
+/// Run a local-folder tool on `dir`. Refuses a path that is not a directory, and network tools in Tor mode.
+pub async fn run_local(tool: &LocalTool, dir: &std::path::Path, tor_on: bool, opts: &RunOptions) -> Result<Outcome, Refusal> {
+    if tool.network && tor_on {
+        return Err(Refusal::TorMode);
+    }
+    let dir = dir.canonicalize().ok().filter(|p| p.is_dir()).ok_or_else(|| Refusal::BadFolder(dir.display().to_string()))?;
+    let bin = resolve(tool.bin).ok_or_else(|| Refusal::NotInstalled(tool.id.to_string()))?;
+    let label = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
+
+    let mut args = local_argv(tool, &dir);
+    let filled = fill(&mut args, false, &label, opts);
+    let command = format!("{} {}", tool.bin, args.join(" "));
+    let audit = AuditLog::open(opts.audit_log.as_deref()).ok();
+    if let Some(a) = &audit {
+        a.record(tool.id, "local", &dir.display().to_string(), ID, "START (local folder)");
+    }
+    let started = Instant::now();
+    let Some(sp) = spawn_collect(&bin, &args, None, opts.timeout).await else {
+        return Err(Refusal::NotInstalled(tool.id.to_string()));
+    };
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let mut stdout = sp.stdout.clone();
+    if let Some(p) = &filled.outfile {
+        if let Ok(text) = std::fs::read_to_string(p) {
+            stdout = text;
+        }
+    }
+    let (findings, facts) = parse_local(tool, &label, &stdout);
+    if let Some(a) = &audit {
+        a.record(tool.id, "local", &dir.display().to_string(), ID, if sp.timed_out { "TIMEOUT" } else if sp.exit_ok { "OK" } else { "ERROR" });
+    }
+    let note = (!sp.exit_ok && findings.is_empty() && facts.is_empty()).then(|| stderr_note(&sp.stderr)).flatten();
+    drop(filled);
+    Ok(Outcome { command, duration_ms, exit_ok: sp.exit_ok, timed_out: sp.timed_out, findings, facts, note, artifacts: vec![] })
 }
 
 pub const ID: &str = "tools";
@@ -476,6 +701,90 @@ mod tests {
         let (f, facts) = parse(by_id("subfinder").unwrap(), &e, out);
         assert!(f.is_empty());
         assert_eq!(facts, vec!["subdomain a.example.com", "subdomain b.example.com"]);
+    }
+
+    #[test]
+    fn screenshot_browser_is_confined_to_the_one_host() {
+        let e = scope_with(false).find_host("app.example.com").unwrap().clone();
+        let (args, _, _) = argv(by_id("screenshot").unwrap(), &e, 10);
+        let j = args.join(" ");
+        assert!(j.contains("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE app.example.com"), "every other name must fail to resolve");
+        assert!(j.contains("--proxy-server=http://127.0.0.1:9") && j.contains("--proxy-bypass-list=app.example.com"), "everything else goes to a dead proxy");
+        assert!(j.contains("--user-data-dir=@PROFILE@"), "fresh profile: no cookies or logins");
+        assert_eq!(args.last().unwrap(), "https://app.example.com");
+        assert_eq!(by_id("screenshot").unwrap().intensity, Intensity::Passive);
+    }
+
+    #[test]
+    fn testssl_and_screenshot_obey_the_gates() {
+        let t = by_id("testssl").unwrap();
+        assert_eq!(t.intensity, Intensity::Active, "many handshakes and attack probes: needs --active");
+        assert!(matches!(gate(t, &scope_with(false), "app.example.com", true, false), Err(Refusal::NeedsActive(_))));
+        assert_eq!(gate(by_id("screenshot").unwrap(), &scope_with(true), "app.example.com", false, true), Err(Refusal::TorMode));
+    }
+
+    #[test]
+    fn testssl_json_becomes_findings_and_facts() {
+        let e = scope_with(true).find_host("app.example.com").unwrap().clone();
+        let out = r#"[
+          {"id":"SSLv3","ip":"1.2.3.4","port":"443","severity":"HIGH","finding":"offered"},
+          {"id":"TLS1_3","port":"443","severity":"OK","finding":"offered with final"},
+          {"id":"heartbleed","port":"443","severity":"CRITICAL","cve":"CVE-2014-0160","finding":"VULNERABLE"},
+          {"id":"heartbleed","port":"443","severity":"CRITICAL","cve":"CVE-2014-0160","finding":"VULNERABLE"},
+          {"id":"BREACH","port":"443","severity":"INFO","finding":"no HTTP compression"},
+          {"id":"cert_notAfter","port":"443","severity":"OK","finding":"2027-01-01"}
+        ]"#;
+        let (f, facts) = parse(by_id("testssl").unwrap(), &e, out);
+        assert_eq!(f.len(), 2, "INFO/OK are not findings and duplicates collapse");
+        let hb = f.iter().find(|x| x.title.starts_with("Heartbleed")).unwrap();
+        assert_eq!(hb.severity, Severity::Critical);
+        assert_eq!(hb.cve.as_deref(), Some("CVE-2014-0160"));
+        assert!(f.iter().any(|x| x.title == "Obsolete protocol SSLv3 offered"));
+        assert!(facts.iter().any(|x| x == "TLS1_3: offered with final") && facts.iter().any(|x| x.starts_with("cert_notAfter")));
+        assert!(parse(by_id("testssl").unwrap(), &e, "not json").0.is_empty());
+    }
+
+    #[test]
+    fn local_tool_reports_never_carry_secret_values() {
+        let gl = local_by_id("gitleaks").unwrap();
+        let out = r#"[{"Description":"AWS Access Key","StartLine":12,"File":"src/a.js","RuleID":"aws-access-token","Secret":"AKIAABCDEFGHIJKLMNOP","Match":"key=AKIAABCDEFGHIJKLMNOP"}]"#;
+        let (f, facts) = parse_local(gl, "proj", out);
+        assert_eq!(f.len(), 1);
+        let all = format!("{:?}{:?}", f[0].evidence, f[0].title);
+        assert!(!all.contains("AKIAABCDEFGHIJKLMNOP"), "{all}");
+        assert_eq!(f[0].endpoint, "src/a.js:12");
+        assert!(facts[0].contains("1 secret"));
+    }
+
+    #[test]
+    fn trivy_and_grype_json_parse() {
+        let tr = r#"{"Results":[{"Target":"package-lock.json","Vulnerabilities":[{"VulnerabilityID":"CVE-2020-8203","PkgName":"lodash","InstalledVersion":"4.17.15","FixedVersion":"4.17.19","Severity":"HIGH","Title":"prototype pollution"}],"Misconfigurations":[{"Title":"Root user","Severity":"MEDIUM","Message":"runs as root"}]}]}"#;
+        let (f, _) = parse_local(local_by_id("trivy").unwrap(), "p", tr);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].severity, Severity::High);
+        assert_eq!(f[0].cve.as_deref(), Some("CVE-2020-8203"));
+        let gr = r#"{"matches":[{"vulnerability":{"id":"GHSA-xxxx","severity":"Critical","fix":{"versions":["2.0.1"]}},"artifact":{"name":"foo","version":"1.0.0","type":"npm"}}]}"#;
+        let (g, _) = parse_local(local_by_id("grype").unwrap(), "p", gr);
+        assert_eq!(g[0].severity, Severity::Critical);
+        assert!(g[0].cve.is_none(), "only CVE ids go in the cve field");
+        assert!(g[0].evidence.note.contains("2.0.1"));
+    }
+
+    #[tokio::test]
+    async fn local_tools_refuse_bad_folders_and_tor() {
+        let opts = RunOptions::default();
+        let gl = local_by_id("gitleaks").unwrap();
+        // the folder check comes before the install check, so this holds on any machine
+        assert!(matches!(run_local(gl, std::path::Path::new("/definitely/not/here"), false, &opts).await, Err(Refusal::BadFolder(_))));
+        let tr = local_by_id("trivy").unwrap();
+        assert!(matches!(run_local(tr, std::path::Path::new("."), true, &opts).await, Err(Refusal::TorMode)), "database download would not use Tor");
+    }
+
+    #[test]
+    fn binaries_resolve_through_aliases() {
+        assert_eq!(candidates("testssl.sh"), vec!["testssl.sh", "testssl"]);
+        assert!(candidates("chromium").contains(&"google-chrome"));
+        assert_eq!(candidates("nmap"), vec!["nmap"]);
     }
 
     #[test]

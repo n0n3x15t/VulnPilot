@@ -27,6 +27,10 @@
   const rows = $derived((proj?.rows ?? []).filter((r) => (r.status === 'vulnerable' ? show.vulnerable : show.outdated) && (!eco || r.ecosystem === eco) && (!q.trim() || `${r.name} ${r.advisories.join(' ')}`.toLowerCase().includes(q.trim().toLowerCase())))
     .sort((a, b) => Number(b.kev) - Number(a.kev) || Number(b.status === 'vulnerable') - Number(a.status === 'vulnerable') || a.name.localeCompare(b.name)));
 
+  async function sbom() {
+    busy = true;
+    try { app.say(await api.sbomExport(folder.trim())); } catch (e) { app.say(String(e)); } finally { busy = false; }
+  }
   async function audit() {
     busy = true;
     try { app.say(await api.runAudit(folder.split(',').map((s) => s.trim()).filter(Boolean))); folder = ''; app.version++; }
@@ -40,6 +44,7 @@
     <h1>packages<span class="dim">· {proj ? `${proj.project} · ${proj.rows.length} flagged · audited ${when(view?.last_audit_at)}` : 'no project audited yet'}</span></h1>
     <div class="right">
       <label class="field" style="width:230px"><input type="text" placeholder="/path/to/project" bind:value={folder} aria-label="Project folder to audit" /></label>
+      <button class="btn" onclick={sbom} disabled={busy || !folder.trim()} title="Write a CycloneDX 1.5 SBOM for this folder from its lockfiles. Offline; attaches vulnerabilities from the latest audit.">⇩ sbom</button>
       <button class="btn primary" onclick={audit} disabled={busy || !folder.trim()}>{busy ? 'auditing…' : '+ audit'}</button>
     </div>
   </div>

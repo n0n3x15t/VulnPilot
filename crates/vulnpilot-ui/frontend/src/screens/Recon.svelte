@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { app } from '../lib/app.svelte';
-  import type { ReconReport, ReconTool, TargetRow } from '../lib/types';
+  import type { IntelReport, ReconReport, ReconTool, TargetRow } from '../lib/types';
   import Sev from '../components/Sev.svelte';
 
   const TOOLS: { id: ReconTool; label: string; hint: string }[] = [
@@ -16,10 +16,12 @@
     { id: 'apispec', label: 'API spec', hint: 'exposed OpenAPI/Swagger docs and GraphQL introspection' },
     { id: 'takeover', label: 'Takeover', hint: 'dangling CNAME pointing at an unclaimed provider resource' },
     { id: 'js', label: 'JavaScript', hint: 'old libraries, leaked secrets (redacted), API endpoints in your scripts' },
+    { id: 'cors', label: 'CORS', hint: 'Origin probes: arbitrary, null, look-alike domains and plain http; reads Access-Control-* only' },
+    { id: 'favicon', label: 'Favicon', hint: 'icon hash (Shodan style) for finding the same site or product elsewhere' },
   ];
 
   let targets = $state<TargetRow[]>([]);
-  let picked = $state<Record<ReconTool, boolean>>({ dns: true, http: true, tls: true, headers: true, page: true, files: true, methods: true, email: true, apispec: true, takeover: true, js: true });
+  let picked = $state<Record<ReconTool, boolean>>({ dns: true, http: true, tls: true, headers: true, page: true, files: true, methods: true, email: true, apispec: true, takeover: true, js: true, cors: true, favicon: true });
   let busy = $state(false);
   let reports = $state<Record<string, { r: ReconReport; at: string; ms: number }>>({});
   let error = $state<string | null>(null);
@@ -40,6 +42,15 @@
     } catch (e) { error = String(e); }
     finally { busy = false; }
   }
+  let intel = $state<Record<string, IntelReport>>({});
+  let intelBusy = $state(false);
+  const rec = $derived(host ? intel[host] ?? null : null);
+  async function lookup() {
+    if (!host) return;
+    intelBusy = true;
+    try { intel = { ...intel, [host]: await api.intelRun(host, []) }; } catch (e) { error = String(e); } finally { intelBusy = false; }
+  }
+  const verdictCls = (v: string) => (v === 'reflected' ? 't-bad' : v === 'wildcard' ? 't-warn' : 't-good');
   const gradeCls = (g: string) => (g === 'A' || g === 'B' ? 't-good' : g === 'C' ? 't-warn' : 't-bad');
   const statusCls = (s: string) => (s === 'good' ? 't-good' : s === 'missing' ? 't-bad' : s === 'weak' ? 't-warn' : 't-mute');
   const dnsRows = $derived(r?.dns ? ([
@@ -61,6 +72,7 @@
     <h1>recon<span class="dim">· {host ?? 'no website'}</span></h1>
     {#if current}<span class="tag">ran {current.at} · {(current.ms / 1000).toFixed(1)}s{r?.stopped ? ' · stopped early' : ''}</span>{/if}
     <div class="right">
+      <button class="btn" onclick={lookup} disabled={intelBusy || !host} title="Asks crt.sh, the Wayback Machine and Common Crawl about this domain. Contacts those third parties, not your servers.">{intelBusy ? 'asking…' : '⌕ public records'}</button>
       <button class="btn primary" onclick={run} disabled={busy || !host || !any}>{busy ? 'running…' : current ? '▶ run again' : '▶ run recon'}</button>
     </div>
   </div>
@@ -74,6 +86,22 @@
   <div class="t-mute" style="padding:6px 18px;border-bottom:1px solid var(--line);font-size:11.5px">Read-only. Same scope check, ownership gate, rate limit and audit log as a scan. One request to the home page feeds HTTP, TLS, Headers and Page. Names and paths it finds are listed, never contacted.{host && targets.find((t) => t.host === host)?.exposure === 'internal' && app.tor?.enabled ? ' Internal host: not reachable over Tor.' : ''}</div>
   <div class="scroll tblzone">
     {#if error}<div class="empty err">✖ {error}</div>{/if}
+    {#if rec}
+      <section style="border-bottom:1px solid var(--line);flex:none" aria-labelledby="intel">
+        <div class="ph"><h2 id="intel">Public records · {rec.domain}</h2><span class="hint">from third-party archives; nothing listed here was contacted</span></div>
+        <div class="chips" style="padding:8px 18px 0">{#each rec.sources as s (s.source)}<span class="tag {s.ok ? '' : 'warn'}" title={s.error ?? ''}>{s.label} · {s.ok ? `${s.count} entries` : 'failed'}</span>{/each}</div>
+        {#each rec.findings as f, i (i)}
+          <div style="display:flex;gap:10px;align-items:baseline;padding:8px 18px;border-top:1px solid var(--line2)">
+            <Sev sev={f.severity} />
+            <div style="flex:1;min-width:0"><b>{f.title}</b><div class="t-dim" style="font-size:12px;overflow-wrap:anywhere">{f.evidence.note}</div>{#if f.evidence.snippet}<pre class="code" style="margin:4px 0 0;max-height:120px;overflow:auto">{f.evidence.snippet}</pre>{/if}</div>
+          </div>
+        {:else}<div class="t-good" style="padding:8px 18px">✓ Nothing notable in the public records.</div>{/each}
+        {#if rec.urls.length}<details style="padding:6px 18px 10px"><summary class="t-mute" style="cursor:pointer">{rec.urls.length} archived URL(s) (sensitive-looking first)</summary>
+          <table class="tbl fixed" style="font-size:12px;margin-top:6px"><colgroup><col /><col style="width:60px" /><col style="width:110px" /></colgroup><tbody>
+            {#each rec.urls.slice(0, 100) as u, i (i)}<tr class:hot={!!u.why}><td class="mono ell" title="{u.url}{u.why ? ' — ' + u.why : ''}">{u.url}</td><td class="t-dim">{u.status ?? '?'}</td><td class="t-mute">{u.source}</td></tr>{/each}
+          </tbody></table></details>{/if}
+      </section>
+    {/if}
     {#if !r && !error}<div class="empty" style="padding:32px 16px">{busy ? 'Running…' : 'Choose the tools above and press Run recon.'}</div>{/if}
 
     {#if r && r.findings.length}
@@ -263,6 +291,31 @@
               <span class="lbl" style="margin-top:8px">Endpoints referenced · {r.js.endpoints.length}</span>
               <div class="mono t-dim" style="font-size:12px;line-height:1.7;overflow-wrap:anywhere">{r.js.endpoints.join('  ') || 'none'}</div>
             </div>
+          </section>
+        {/if}
+
+        {#if r.cors}
+          <section class="pane" style="border-right:1px solid var(--line);border-bottom:1px solid var(--line)" aria-labelledby="cors">
+            <div class="ph"><h2 id="cors">CORS probe</h2><span class="hint">{r.cors.rows.filter((x) => x.verdict === 'reflected').length} of {r.cors.rows.length} origins accepted</span></div>
+            <table class="tbl" style="font-size:12px"><thead><tr><th>Path</th><th>Origin tried</th><th>Server says</th><th>Creds</th></tr></thead><tbody>
+              {#each r.cors.rows as c, i (i)}<tr><td class="mono">{c.path}</td><td class="mono ell" title={c.origin}>{c.kind}</td><td class={verdictCls(c.verdict)}>{c.verdict}</td><td class={c.credentials ? 't-bad' : 't-mute'}>{c.credentials ? 'allowed' : '–'}</td></tr>{/each}
+            </tbody></table>
+            {#each r.cors.errors as e}<div class="t-warn" style="padding:4px 16px;font-size:12px">{e}</div>{/each}
+          </section>
+        {/if}
+
+        {#if r.favicon}
+          <section class="pane" style="border-bottom:1px solid var(--line)" aria-labelledby="fav">
+            <div class="ph"><h2 id="fav">Favicon</h2><span class="hint">{r.favicon.found ? `${r.favicon.bytes} bytes` : 'none'}</span></div>
+            {#if r.favicon.found}
+              <dl class="kv" style="padding:10px 16px">
+                <dt>URL</dt><dd class="mono" style="overflow-wrap:anywhere">{r.favicon.url}</dd>
+                <dt>mmh3</dt><dd class="mono">{r.favicon.mmh3}</dd>
+                <dt>Search</dt><dd class="mono t-acc">{r.favicon.shodan_query}</dd>
+                <dt>SHA-256</dt><dd class="mono" style="font-size:11px;overflow-wrap:anywhere">{r.favicon.sha256}</dd>
+              </dl>
+              <div class="t-mute" style="padding:0 16px 10px;font-size:11.5px">Paste the search into Shodan or FOFA to find other hosts serving the same icon: forgotten copies of your site, or the product behind a login.</div>
+            {:else}<div class="empty" style="padding:16px">{r.favicon.note ?? 'No icon found.'}</div>{/if}
           </section>
         {/if}
       </div>

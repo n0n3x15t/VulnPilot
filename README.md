@@ -332,7 +332,7 @@ vulnpilot-cli recon app.example.com --tools tls,headers,page --json
 ```
 
 Read-only information gathering about one **in-scope** website, behind the same gates as a scan (scope file, ownership
-proof, rate limit, stop flag, audit log, Tor mode). Eleven tools:
+proof, rate limit, stop flag, audit log, Tor mode). Thirteen tools:
 
 | Tool | What it shows | Requests |
 |---|---|---|
@@ -347,6 +347,8 @@ proof, rate limit, stop flag, audit log, Tor mode). Eleven tools:
 | `apispec` | exposed OpenAPI/Swagger documents and GraphQL endpoints (introspection flagged) | a short fixed list of GETs |
 | `takeover` | a dangling CNAME pointing at an unclaimed provider resource (S3, GitHub Pages, Heroku, Azure, …) | DNS + the home page (reused) |
 | `js` | old front-end libraries, secrets leaked in client-side scripts (redacted in evidence), API endpoints referenced | the in-scope scripts only |
+| `cors` | origin validation: an arbitrary origin, `null`, look-alike domains (host as prefix or suffix) and the plain-`http` origin of an https site, each sent to `/` and `/api`; reads `Access-Control-Allow-*` only and flags what is accepted together with credentials | 5 GETs per path |
+| `favicon` | the site's icon and its Shodan-style MurmurHash3, with a ready-to-paste `http.favicon.hash:` search for finding the same site or product elsewhere | the icon (a same-host one only; a CDN-hosted icon is never fetched) |
 
 The `page` tool also runs a **third-party script watch**: it remembers the scripts each page loaded last time
 (a small baseline in the config directory, keyed by host) and flags any that are **new** or that **lost** their
@@ -359,9 +361,9 @@ Names found on a certificate, paths in robots.txt, links on the page and **third
 fetched** (fetching an off-host script would leave scope). Cookie and secret values are never kept. Output from the
 target has control characters stripped.
 
-Left out on purpose, because each would reach names or ports the scope file does not list, or an out-of-scope service:
-subdomain brute-forcing, certificate-transparency lookups, and domain-registration (RDAP) expiry. Those are available
-through the external tools below (`subfinder`), under active mode.
+Left out of `recon` on purpose, because each would reach names or ports the scope file does not list, or an out-of-scope
+service: subdomain brute-forcing, certificate-transparency and web-archive lookups, and domain-registration (RDAP)
+expiry. The last two have their own opt-in commands (`intel`, `rdap`, below); subdomain discovery is `subfinder`.
 
 ## External tools (`tools`)
 
@@ -394,13 +396,55 @@ Every run is rate-limited from `rate_limit_per_sec` (passed to each tool's own f
 | `whatweb` | passive | technology fingerprint |
 | `wafw00f` | passive | WAF / CDN detection |
 | `katana` | passive | crawl (GET only), scoped to the host |
+| `screenshot` | passive | headless Chromium/Chrome screenshot, **confined to the one host**: a fresh empty profile (no cookies or logins), `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE <host>"` so every other name fails to resolve, and a dead proxy for anything else, so third-party scripts, trackers and CDNs are never contacted. Saved under `~/.config/vulnpilot/screenshots/` |
 | `naabu` | active | TCP connect port scan |
 | `nmap` | active | TCP connect scan (`-sT`, no raw packets, top 200 ports, service detect); sensitive ports flagged |
 | `ffuf` / `feroxbuster` | active | content discovery with a **bounded** wordlist |
 | `dalfox` | active | reflected-XSS parameter analysis |
 | `nikto` | active | web-server misconfiguration scan |
+| `testssl` | active | `testssl.sh`: TLS protocols, ciphers and known attacks (Heartbleed, ROBOT, POODLE, …); many handshakes, so it needs `--active`. LOW and above become findings |
 | `sqlmap` | active | SQL-injection **detection only**: `--level=1 --risk=1`, techniques `BEUT` (no stacked queries), **never** `--dump`, `--os-shell` or any data access |
 | `nuclei` | — | runs inside the scan through the scope proxy (not spawned here) |
+
+### Tools that read your own code (`tools local`)
+
+`gitleaks`, `trivy` and `grype` scan a **folder on your computer**, not a host, so there is no target, scope entry or
+ownership gate. They are still audit-logged, and the folder must exist.
+
+```bash
+vulnpilot-cli tools local gitleaks ~/code/shop         # committed secrets (always run with --redact: values never leave the tool)
+vulnpilot-cli tools local trivy ~/code/shop            # vulnerable packages, risky config, secrets
+vulnpilot-cli tools local grype ~/code/shop            # vulnerable packages
+```
+
+`gitleaks` is fully offline. `trivy` and `grype` download a vulnerability database, so, like every external tool, they
+are refused while Tor mode is on. Secret values are never read from a report: findings carry the rule, file and line.
+
+## SBOM export (`sbom`)
+
+```bash
+vulnpilot-cli sbom ~/code/shop                         # writes shop.cdx.json (CycloneDX 1.5)
+vulnpilot-cli sbom ~/code/shop --out - --no-vulns      # to stdout, without audit results
+```
+
+Offline: reads the project's lockfiles (the same ones `audit` reads) and lists every pinned package as a component with a
+package URL (purl). If the project has been audited, its vulnerabilities (advisory ids, severity, fixed version, and
+whether it is known-exploited) are attached as CycloneDX `vulnerabilities`. In the app: **Packages → ⇩ sbom**.
+
+## Public records (`intel`) — a second out-of-scope lookup
+
+```bash
+vulnpilot-cli intel app.example.com                           # crt.sh, Wayback Machine, Common Crawl
+vulnpilot-cli intel app.example.com --sources ct --json
+```
+
+Certificate-transparency logs and web archives answer "what has the internet already recorded about my domain?":
+forgotten subdomains (names in CT that are not in your scope file), staging/admin/VPN host names that are public, and
+archived URLs that look sensitive (`.env`, `.sql`, `.git/`, tokens in query strings, which are scrubbed before display).
+Like `rdap`, this contacts third-party archives, not your servers, so it is a documented exception to "only in-scope
+hosts" with the same guard rails: **opt-in** (never part of a scan or a normal recon), **narrow** (only for a host already
+in your scope file; CT is asked about its registrable domain, the archives about the host itself), **nothing it finds is
+contacted**, **Tor-aware and fail-closed**, size-capped and audit-logged. In the app: **Recon → ⌕ public records**.
 
 What is never built, whatever the mode: auto-exploitation to gain a shell or exfiltrate data. Detection, not takeover.
 
@@ -520,9 +564,9 @@ full-window panes, dense tables, and a detail panel on the right.
 | Packages | 5 | lockfile audits per project; vulnerable and outdated packages with the version to upgrade to |
 | KEV feed | 6 | CISA known-exploited vulnerabilities; the ones affecting you on top |
 | History | 7 | every run, a per-severity chart, and what changed (new, fixed, worse, not re-checked) |
-| Recon | 8 | the eleven recon tools above, per website, with an Issues-found banner |
+| Recon | 8 | the thirteen recon tools above plus public records, per website, with an Issues-found banner |
 | Traffic | 9 | read-only capture of your own browsing of in-scope sites: live requests, issues, save to Findings |
-| Tools | 0 | the external tools above: install state, intensity, live gating, run against the selected host |
+| Tools | 0 | the external tools above (install state, intensity, live gating, run against the selected host) and the folder tools for your own code |
 
 Keys: `1`-`9` and `0` screens · `/` search findings · `s` scan · `n` add a site · `t` theme · `o` Tor mode · `⌘K`/`Ctrl+K`
 command palette (jump to any screen or website, or run an action).

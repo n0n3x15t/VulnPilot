@@ -50,7 +50,9 @@ async fn recon_reports_dns_http_files_and_methods_with_only_read_requests() {
     let srv = spawn(Mode::Weak).await;
     let scope = Scope::from_yaml_str(&format!("rate_limit_per_sec: 300\nrequire_ownership_proof: false\nhosts:\n  - host: {}\n    scheme: http\n", srv.host())).unwrap();
     let log = log_path();
-    let r = run_recon(req(scope, &srv.host(), Tool::ALL.to_vec(), &log)).await.unwrap();
+    // the CORS probe sends its own Origin-bearing GETs to `/`, so it is exercised in its own test below
+    let tools: Vec<Tool> = Tool::ALL.into_iter().filter(|t| *t != Tool::Cors).collect();
+    let r = run_recon(req(scope, &srv.host(), tools, &log)).await.unwrap();
 
     let d = r.dns.expect("dns");
     assert_eq!(d.addresses, vec!["192.0.2.7"]);
@@ -116,4 +118,25 @@ async fn a_stopped_recon_sends_nothing_more() {
     rq.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let r = run_recon(rq).await.unwrap();
     assert!(r.stopped && r.files.is_empty() && r.methods.is_none());
+}
+
+#[tokio::test]
+async fn cors_probe_flags_a_server_that_trusts_look_alike_origins_and_favicon_reports_missing_icons() {
+    let srv = spawn(Mode::Weak).await;
+    let scope = Scope::from_yaml_str(&format!("rate_limit_per_sec: 300\nrequire_ownership_proof: false\nhosts:\n  - host: {}\n    scheme: http\n", srv.host())).unwrap();
+    let log = log_path();
+    let r = run_recon(req(scope, &srv.host(), vec![Tool::Cors, Tool::Favicon], &log)).await.unwrap();
+
+    let c = r.cors.expect("cors");
+    // http-site: no downgrade probe, so 4 origins x 2 paths
+    assert_eq!(c.rows.len(), 8, "{:?}", c.rows.iter().map(|x| (&x.path, &x.kind)).collect::<Vec<_>>());
+    assert!(c.rows.iter().any(|x| x.kind == "null" && x.verdict == "reflected" && x.credentials));
+    assert!(r.findings.iter().any(|f| f.title.contains("null origin")), "{:?}", r.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+    assert!(r.findings.iter().any(|f| f.title.contains("bypassed")));
+
+    let fav = r.favicon.expect("favicon");
+    assert!(!fav.found && fav.mmh3.is_none() && fav.note.is_some(), "{fav:?}");
+
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(!text.contains(" POST ") && !text.contains(" PUT ") && !text.contains(" DELETE "), "read-only:\n{text}");
 }

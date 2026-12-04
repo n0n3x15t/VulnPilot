@@ -277,6 +277,71 @@ async fn tools_run(host: String, tool: String, active: bool, timeout: Option<u64
     .map_err(e)
 }
 
+#[derive(serde::Serialize)]
+struct LocalToolInfo {
+    id: String,
+    summary: String,
+    installed: bool,
+    /// Downloads a vulnerability database (refused in Tor mode).
+    network: bool,
+}
+
+/// Tools that read a folder of your code (gitleaks, trivy, grype) rather than a host.
+#[tauri::command]
+fn tools_local_list() -> Vec<LocalToolInfo> {
+    vulnpilot_core::tools::LOCAL_TOOLS
+        .iter()
+        .map(|t| LocalToolInfo { id: t.id.to_string(), summary: t.summary.to_string(), installed: vulnpilot_core::tools::installed(t.bin), network: t.network })
+        .collect()
+}
+
+#[tauri::command]
+async fn tools_run_local(tool: String, folder: String, timeout: Option<u64>) -> Res<vulnpilot_core::tools::Outcome> {
+    use vulnpilot_core::tools;
+    let t = tools::local_by_id(&tool).ok_or_else(|| format!("no such tool: {tool}"))?;
+    let opts = tools::RunOptions { audit_log: Some(paths::audit_log_path()), timeout: std::time::Duration::from_secs(timeout.unwrap_or(300)), ..Default::default() };
+    tools::run_local(t, std::path::Path::new(folder.trim()), vulnpilot_core::tor::is_on(), &opts).await.map_err(|r| r.to_string())
+}
+
+/// Open a screenshot a tool produced. Only files inside VulnPilot's own screenshots folder can be opened.
+#[tauri::command]
+fn open_artifact(path: String) -> Res<()> {
+    let root = paths::config_dir().join("screenshots").canonicalize().map_err(|_| "no screenshots folder yet".to_string())?;
+    let p = PathBuf::from(&path).canonicalize().map_err(|_| "that file no longer exists".to_string())?;
+    if !p.starts_with(&root) {
+        return Err("only screenshots saved by VulnPilot can be opened from here".into());
+    }
+    open_with_os(&p)
+}
+
+/// Opt-in public-record lookups (certificate transparency, Wayback, Common Crawl) for a host in scope. These
+/// contact third-party archives, not your servers; see `vulnpilot_core::intel`.
+#[tauri::command]
+async fn intel_run(host: String, sources: Vec<String>) -> Res<vulnpilot_core::intel::IntelReport> {
+    use vulnpilot_core::intel::Source;
+    let sc = scope()?;
+    let entry = sc.find_host(&host).cloned().ok_or_else(|| format!("{host} is not in the scope file"))?;
+    let sources: Vec<Source> = if sources.is_empty() {
+        Source::ALL.to_vec()
+    } else {
+        sources.iter().map(|s| Source::parse(s).ok_or_else(|| format!("unknown source `{s}`"))).collect::<Result<_, _>>()?
+    };
+    let audit = vulnpilot_core::audit::AuditLog::open(Some(&paths::audit_log_path())).map_err(e)?;
+    vulnpilot_core::intel::run(&sc, &entry, &sources, &audit).await.map_err(e)
+}
+
+/// Write a CycloneDX SBOM for a project folder into the reports folder; returns a one-line summary.
+#[tauri::command]
+fn sbom_export(folder: String) -> Res<String> {
+    let st = store().ok();
+    let (label, bom, n) = vulnpilot_core::sbom::for_path(std::path::Path::new(folder.trim()), st.as_ref()).map_err(e)?;
+    let dir = paths::reports_dir();
+    std::fs::create_dir_all(&dir).map_err(e)?;
+    let file = dir.join(format!("{label}.cdx.json"));
+    std::fs::write(&file, serde_json::to_string_pretty(&bom).map_err(e)?).map_err(e)?;
+    Ok(format!("SBOM written to {} ({n} components)", file.display()))
+}
+
 // ---- Traffic (read-only capture of your own browsing of in-scope sites) ------------------------------------
 
 use vulnpilot_core::traffic::manager::{TrafficManager, TrafficSettings, TrafficStatus};
@@ -421,6 +486,11 @@ pub fn run() {
             run_recon,
             tools_list,
             tools_run,
+            tools_local_list,
+            tools_run_local,
+            open_artifact,
+            intel_run,
+            sbom_export,
             get_ownership_info,
             tor_status,
             traffic_status,

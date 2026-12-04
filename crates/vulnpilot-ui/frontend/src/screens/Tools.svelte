@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { app } from '../lib/app.svelte';
-  import type { TargetRow, ToolInfo, ToolOutcome } from '../lib/types';
+  import type { LocalToolInfo, TargetRow, ToolInfo, ToolOutcome } from '../lib/types';
   import Sev from '../components/Sev.svelte';
 
   let targets = $state<TargetRow[]>([]);
@@ -11,6 +11,19 @@
   let busy = $state<string | null>(null); // the tool id currently running
   let results = $state<Record<string, ToolOutcome | { error: string }>>({});
   let error = $state<string | null>(null);
+
+  // tools that read a folder of your own code instead of a host
+  let local = $state<LocalToolInfo[]>([]);
+  let folder = $state('');
+  let lbusy = $state<string | null>(null);
+  let lres = $state<Record<string, ToolOutcome | { error: string }>>({});
+  $effect(() => { api.toolsLocalList().then((t) => (local = t)).catch((e) => (error = String(e))); });
+  async function runLocal(t: LocalToolInfo) {
+    lbusy = t.id;
+    try { lres = { ...lres, [t.id]: await api.toolsRunLocal(t.id, folder) }; }
+    catch (e) { lres = { ...lres, [t.id]: { error: e instanceof Error ? e.message : String(e) } }; }
+    finally { lbusy = null; }
+  }
 
   $effect(() => { app.version; api.targets().then((t) => (targets = t)).catch((e) => (error = String(e))); });
   $effect(() => { api.toolsList().then((t) => (tools = t)).catch((e) => (error = String(e))); });
@@ -46,6 +59,21 @@
   const hasResult = (id: string): ToolOutcome | null => { const r = results[id]; return r && !('error' in r) ? r : null; };
   const resultErr = (id: string): string | null => { const r = results[id]; return r && 'error' in r ? r.error : null; };
 </script>
+
+{#snippet outcome(r: ToolOutcome)}
+              <div class="t-mute" style="overflow-wrap:anywhere">$ {r.command}</div>
+              <div class="t-dim">{r.timed_out ? 'timed out' : r.exit_ok ? 'ok' : 'exited non-zero'} · {(r.duration_ms / 1000).toFixed(1)}s{r.note ? ` · ${r.note}` : ''}</div>
+              {#each r.artifacts ?? [] as a (a)}<div><button class="btn sm" onclick={() => api.openArtifact(a).catch((e) => app.say(String(e)))}>open screenshot</button> <span class="t-mute mono" style="font-size:11px;overflow-wrap:anywhere">{a}</span></div>{/each}
+              {#each r.findings as f, i (i)}
+                <div style="display:flex;gap:9px;align-items:baseline;padding:3px 0"><Sev sev={f.severity} /><span style="flex:1;min-width:0"><b>{f.title}</b> <span class="t-mute">{f.host}{f.endpoint.startsWith('/') ? '' : ' · '}{f.endpoint}</span><div class="t-dim" style="overflow-wrap:anywhere">{f.evidence.note}</div></span></div>
+              {/each}
+              {#if r.facts.length}
+                <details style="margin-top:4px"><summary class="t-mute" style="cursor:pointer">{r.facts.length} fact(s)</summary>
+                  <div class="t-dim" style="font-size:11px;line-height:1.6;max-height:200px;overflow:auto">{#each r.facts as fact, i (i)}<div style="overflow-wrap:anywhere">{fact}</div>{/each}</div>
+                </details>
+              {/if}
+              {#if !r.findings.length && !r.facts.length}<div class="t-mute">no findings or facts</div>{/if}
+{/snippet}
 
 <div class="fill">
   <div class="top">
@@ -84,21 +112,29 @@
           {#if err}<tr><td></td><td colspan="5" class="t-bad">✖ {err}</td></tr>{/if}
           {#if r}
             <tr><td></td><td colspan="5" style="white-space:normal;background:var(--bg2)">
-              <div class="t-mute" style="overflow-wrap:anywhere">$ {r.command}</div>
-              <div class="t-dim">{r.timed_out ? 'timed out' : r.exit_ok ? 'ok' : 'exited non-zero'} · {(r.duration_ms / 1000).toFixed(1)}s{r.note ? ` · ${r.note}` : ''}</div>
-              {#each r.findings as f, i (i)}
-                <div style="display:flex;gap:9px;align-items:baseline;padding:3px 0"><Sev sev={f.severity} /><span style="flex:1;min-width:0"><b>{f.title}</b> <span class="t-mute">{f.host}{f.endpoint}</span><div class="t-dim" style="overflow-wrap:anywhere">{f.evidence.note}</div></span></div>
-              {/each}
-              {#if r.facts.length}
-                <details style="margin-top:4px"><summary class="t-mute" style="cursor:pointer">{r.facts.length} fact(s)</summary>
-                  <div class="t-dim" style="font-size:11px;line-height:1.6;max-height:200px;overflow:auto">{#each r.facts as fact, i (i)}<div style="overflow-wrap:anywhere">{fact}</div>{/each}</div>
-                </details>
-              {/if}
-              {#if !r.findings.length && !r.facts.length}<div class="t-mute">no findings or facts</div>{/if}
+              {@render outcome(r)}
             </td></tr>
           {/if}
         {/each}
       </tbody>
     </table>
+
+    <div class="ph" style="margin-top:14px"><h2>Your code</h2><span class="hint">reads a project folder on this computer: no host, nothing is sent to a target</span></div>
+    <div class="fbar">
+      <label class="field" style="flex:1 1 320px"><input type="text" placeholder="/path/to/project" bind:value={folder} aria-label="Project folder" /></label>
+      {#each local as t (t.id)}
+        <button class="btn" onclick={() => runLocal(t)} disabled={!t.installed || !folder.trim() || !!lbusy || (t.network && !!app.tor?.enabled)} title={t.installed ? t.summary : `${t.id} is not installed`}>{lbusy === t.id ? '…' : '▶'} {t.id}{t.installed ? '' : ' (not installed)'}</button>
+      {/each}
+    </div>
+    <div class="t-mute" style="padding:6px 18px;font-size:11.5px">gitleaks is fully offline; secret values are redacted. trivy and grype download a vulnerability database, so they are off while Tor is on.</div>
+    {#each local as t (t.id)}
+      {@const r = lres[t.id]}
+      {#if r}
+        <div style="padding:8px 18px;border-top:1px solid var(--line2)">
+          <b>{t.id}</b>
+          {#if 'error' in r}<div class="t-bad">✖ {r.error}</div>{:else}{@render outcome(r)}{/if}
+        </div>
+      {/if}
+    {/each}
   </div>
 </div>

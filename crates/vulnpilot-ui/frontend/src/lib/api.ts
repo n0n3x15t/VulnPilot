@@ -6,7 +6,7 @@ import type {
   AddTargetResult, TorSettings, TorStatus, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
   TrafficEntry, TrafficEntrySummary, TrafficSaved, TrafficSettings as TrafficSettingsT, TrafficStatus,
-  ToolInfo, ToolOutcome,
+  ToolInfo, ToolOutcome, LocalToolInfo, IntelReport, IntelSource,
 } from './types';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -52,6 +52,11 @@ export const api = {
   runRecon: (host: string, tools: ReconTool[]): Promise<ReconReport> => (inTauri ? invoke('run_recon', { host, tools }) : later(mock.mockRecon(host, tools), 700)),
   toolsList: (): Promise<ToolInfo[]> => (inTauri ? invoke('tools_list') : later(mock.toolsList(), 60)),
   toolsRun: (host: string, tool: string, active: boolean): Promise<ToolOutcome> => (inTauri ? invoke('tools_run', { host, tool, active }) : new Promise((res, rej) => setTimeout(() => { try { res(mock.toolsRun(host, tool, active)); } catch (e) { rej(e instanceof Error ? e.message : String(e)); } }, 900))),
+  toolsLocalList: (): Promise<LocalToolInfo[]> => (inTauri ? invoke('tools_local_list') : later(mock.toolsLocalList(), 60)),
+  toolsRunLocal: (tool: string, folder: string): Promise<ToolOutcome> => (inTauri ? invoke('tools_run_local', { tool, folder }) : new Promise((res, rej) => setTimeout(() => { try { res(mock.toolsRunLocal(tool, folder)); } catch (e) { rej(e instanceof Error ? e.message : String(e)); } }, 700))),
+  openArtifact: (path: string): Promise<void> => (inTauri ? invoke('open_artifact', { path }) : later(undefined, 10)),
+  intelRun: (host: string, sources: IntelSource[]): Promise<IntelReport> => (inTauri ? invoke('intel_run', { host, sources }) : later(mock.mockIntel(host, sources), 900)),
+  sbomExport: (folder: string): Promise<string> => (inTauri ? invoke('sbom_export', { folder }) : later(`SBOM written to ~/.config/vulnpilot/reports/${folder.split('/').filter(Boolean).pop() ?? 'project'}.cdx.json (130 components)`, 300)),
   scanRunning: (): Promise<boolean> => (inTauri ? invoke('scan_running') : later(cancelMock !== null, 10)),
 
   startScan(opts: ScanOptions): Promise<void> {

@@ -416,6 +416,6 @@ pub async fn run_tool(req: ToolRequest) -> Result<crate::tools::Outcome> {
         Authorized::proof_not_required()
     };
 
-    let opts = tools::RunOptions { rate_per_sec: req.scope.rate_limit_per_sec, audit_log: Some(req.audit_log.clone()), timeout: req.timeout };
+    let opts = tools::RunOptions { rate_per_sec: req.scope.rate_limit_per_sec, audit_log: Some(req.audit_log.clone()), timeout: req.timeout, out_dir: Some(crate::paths::config_dir().join("screenshots")) };
     tools::run(tool, &req.scope, &req.host, req.active, tor_on, &opts, &auth).await.map_err(|r| anyhow::anyhow!("{r}"))
 }

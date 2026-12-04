@@ -178,7 +178,7 @@ export function simulateScan(opts: ScanOptions, emit: (e: ScanEvent) => void, do
 }
 
 export function mockRecon(host: string, tools: ReconTool[]): ReconReport {
-  const all: ReconTool[] = ['dns', 'http', 'tls', 'headers', 'page', 'files', 'methods', 'email', 'apispec', 'takeover', 'js'];
+  const all: ReconTool[] = ['dns', 'http', 'tls', 'headers', 'page', 'files', 'methods', 'email', 'apispec', 'takeover', 'js', 'cors', 'favicon'];
   const use = tools.length ? tools : all;
   const want = (x: ReconTool) => use.includes(x);
   const findings: ReconReport['findings'] = [];
@@ -186,8 +186,14 @@ export function mockRecon(host: string, tools: ReconTool[]): ReconReport {
   if (want('apispec')) findings.push({ check_id: 'api-spec', title: 'GraphQL introspection enabled', severity: 'medium', host, endpoint: '/graphql', remediation: 'Disable introspection in production.', evidence: { request: 'GET /graphql', note: 'the GraphQL endpoint answers introspection queries, exposing the full schema', snippet: '{"data":{"__schema":{...}}}' } });
   if (want('js')) findings.push({ check_id: 'js-secret', title: 'Secret in JavaScript: Stripe live key', severity: 'high', host, endpoint: '/', remediation: 'Remove the secret from client-side code and rotate it.', evidence: { request: 'GET (in-scope script)', note: 'a Stripe live key appears in client-side JavaScript', snippet: 'sk_live_[redacted]' } });
   if (want('page')) findings.push({ check_id: 'script-watch', title: 'New third-party script appeared', severity: 'high', host, endpoint: '/', remediation: 'Confirm you added this script; pin it with Subresource Integrity and a strict CSP.', evidence: { request: `GET https://${host}`, note: 'a third-party script not seen on the last recon is now loaded: https://cdn.analytics.test/tag.js (no integrity hash)', snippet: 'https://cdn.analytics.test/tag.js' } });
+  const corsRows: NonNullable<ReconReport['cors']>['rows'] = want('cors') ? ['/', '/api'].flatMap((path) => ([
+    ['arbitrary', 'https://vulnpilot.probe', true], ['null', 'null', true], ['suffix', `https://${host}.vulnpilot.probe`, false], ['prefix', `https://vulnpilot-${host}`, false], ['http', `http://${host}`, false],
+  ] as [string, string, boolean][]).map(([kind, origin, reflected]) => ({ path, kind, origin, acao: reflected ? origin : null, credentials: reflected, verdict: (reflected ? 'reflected' : 'not allowed') as 'reflected' | 'not allowed' }))) : [];
+  if (corsRows.some((r) => r.kind === 'null' && r.verdict === 'reflected' && r.credentials)) findings.push({ check_id: 'cors-probe', title: 'CORS trusts the null origin with credentials', severity: 'high', host, endpoint: '/', remediation: 'Compare the Origin against an allowlist of exact, trusted origins. Never trust null.', evidence: { request: 'GET / (Origin: null)', note: 'Access-Control-Allow-Origin: null; credentials allowed: yes.', snippet: null } });
   return {
     host, tools: use, stopped: false, findings,
+    cors: want('cors') ? { rows: corsRows, errors: [] } : null,
+    favicon: want('favicon') ? { url: `https://${host}/favicon.ico`, found: true, status: 200, bytes: 1150, content_type: 'image/x-icon', mmh3: -1840324437, sha256: '3f7a9c1e5b2d4a6089ab12cd34ef5678901a2b3c4d5e6f708192a3b4c5d6e7f8', shodan_query: 'http.favicon.hash:-1840324437', note: null } : null,
     script_changes: want('page') ? [{ kind: 'added', src: 'https://cdn.analytics.test/tag.js', third_party: true, integrity: false }, { kind: 'removed', src: 'https://old.cdn.test/legacy.js' }] : [],
     email: want('email') ? { spf: 'v=spf1 include:_spf.a.com include:_spf.b.com include:_spf.c.com a mx -all', spf_lookups: 5, spf_all: '-all (hard fail)', dmarc: 'v=DMARC1; p=none', dmarc_policy: 'none', dmarc_pct: 100, dkim_selectors: ['google', 'selector1'], notes: [] } : null,
     api_spec: want('apispec') ? [{ path: '/openapi.json', status: 200, kind: 'openapi/swagger document' }, { path: '/graphql', status: 200, kind: 'graphql (introspection enabled)' }] : [],
@@ -348,12 +354,14 @@ const TOOL_MOCK: ToolInfo[] = [
   { id: 'whatweb', summary: 'web technology fingerprint', intensity: 'passive', installed: false, via_scan: false },
   { id: 'wafw00f', summary: 'detect a WAF / CDN in front of the site', intensity: 'passive', installed: false, via_scan: false },
   { id: 'katana', summary: 'crawl the site (GET only) and list reachable URLs', intensity: 'passive', installed: true, via_scan: false },
+  { id: 'screenshot', summary: 'headless-browser screenshot; only this host can be reached (all other names fail to resolve)', intensity: 'passive', installed: true, via_scan: false },
   { id: 'naabu', summary: 'fast TCP connect port scan (top ports)', intensity: 'active', installed: true, via_scan: false },
   { id: 'nmap', summary: 'TCP connect port scan with service/version detection', intensity: 'active', installed: true, via_scan: false },
   { id: 'ffuf', summary: 'content discovery with a bounded wordlist', intensity: 'active', installed: true, via_scan: false },
   { id: 'feroxbuster', summary: 'recursive content discovery with a bounded wordlist', intensity: 'active', installed: true, via_scan: false },
   { id: 'dalfox', summary: 'reflected-XSS parameter analysis', intensity: 'active', installed: true, via_scan: false },
   { id: 'nikto', summary: 'web server misconfiguration and known-issue scan', intensity: 'active', installed: true, via_scan: false },
+  { id: 'testssl', summary: 'TLS protocols, ciphers and known attacks (Heartbleed, ROBOT, POODLE, …); sends many handshakes', intensity: 'active', installed: true, via_scan: false },
   { id: 'sqlmap', summary: 'SQL-injection DETECTION only (level 1, risk 1, no data access)', intensity: 'active', installed: false, via_scan: false },
   { id: 'nuclei', summary: 'template scanner — runs inside the scan, through the scope proxy', intensity: 'active', installed: true, via_scan: true },
 ];
@@ -367,12 +375,56 @@ export function toolsRun(host: string, tool: string, active: boolean): ToolOutco
   if (!t.installed) throw new Error(`${tool} is not installed.`);
   if (t.intensity === 'active' && !active) throw new Error(`this tool sends active payloads: run with --active and set active_ok: true for ${host}`);
   const F = (sev: Sev, title: string, endpoint: string, note: string): ToolOutcome['findings'][number] => ({ check_id: tool, title, severity: sev, host, endpoint, remediation: 'Review and remediate.', evidence: { request: `${host} via ${tool}`, note, snippet: null } });
-  const out: Record<string, () => ToolOutcome> = {
+  type Raw = Omit<ToolOutcome, 'artifacts'> & { artifacts?: string[] };
+  const out: Record<string, () => Raw> = {
     nmap: () => ({ command: `nmap -sT -Pn -sV --top-ports 200 --max-rate 5 -oG - ${host}`, duration_ms: 8240, exit_ok: true, timed_out: false, note: null, findings: [F('medium', 'Sensitive service exposed on port 3306', 'tcp/3306', 'mysql 8.0 open on 3306/tcp')], facts: ['open tcp/80 http nginx 1.25', 'open tcp/443 https', 'open tcp/3306 mysql 8.0'] }),
     httpx: () => ({ command: `httpx -json -u https://${host}`, duration_ms: 420, exit_ok: true, timed_out: false, note: null, findings: [], facts: [`200 https://${host} Example · nginx · WordPress, PHP`] }),
     dalfox: () => ({ command: `dalfox url https://${host} --format json`, duration_ms: 15600, exit_ok: true, timed_out: false, note: null, findings: [F('high', 'Reflected XSS', '?q', "reflected XSS in parameter 'q' (CWE-79)")], facts: [] }),
     sqlmap: () => ({ command: `sqlmap -u https://${host} --batch --level=1 --risk=1 --technique=BEUT`, duration_ms: 42000, exit_ok: true, timed_out: false, note: null, findings: [], facts: ['sqlmap: no injectable parameter found'] }),
+    screenshot: () => ({ command: `chromium --headless --user-data-dir=… --proxy-server=http://127.0.0.1:9 --proxy-bypass-list=${host} --host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE ${host} --screenshot=… https://${host}`, duration_ms: 2100, exit_ok: true, timed_out: false, note: null, findings: [], facts: [`screenshot saved: ~/.config/vulnpilot/screenshots/${host}-1796354066.png (86 KB)`], artifacts: [`~/.config/vulnpilot/screenshots/${host}-1796354066.png`] }),
+    testssl: () => ({ command: `testssl.sh --jsonfile … --quiet --ip one ${host}:443`, duration_ms: 61000, exit_ok: true, timed_out: false, note: null, findings: [F('high', 'Obsolete protocol SSLv3 offered', 'tls/443', 'testssl.sh: SSLv3: offered'), F('low', 'TLS: cipher_order', 'tls/443', 'testssl.sh: cipher_order: server does not enforce cipher order')], facts: ['SSLv3: offered', 'TLS1_2: offered', 'TLS1_3: offered with final', 'cert_notAfter: 2027-01-12'] }),
     subfinder: () => ({ command: `subfinder -d ${host}`, duration_ms: 3100, exit_ok: true, timed_out: false, note: null, findings: [], facts: [`subdomain www.${host}`, `subdomain api.${host}`, `subdomain mail.${host}`, `subdomain legacy.${host}`] }),
   };
-  return (out[tool] ?? (() => ({ command: `${tool} ${host}`, duration_ms: 1200, exit_ok: true, timed_out: false, note: null, findings: [], facts: [`${tool} ran against ${host}`] })))();
+  const r = (out[tool] ?? (() => ({ command: `${tool} ${host}`, duration_ms: 1200, exit_ok: true, timed_out: false, note: null, findings: [], facts: [`${tool} ran against ${host}`] })))();
+  return { ...r, artifacts: r.artifacts ?? [] };
+}
+
+import type { IntelReport, IntelSource, LocalToolInfo } from './types';
+const LOCAL_MOCK: LocalToolInfo[] = [
+  { id: 'gitleaks', summary: 'committed secrets in a project folder (values are always redacted)', installed: true, network: false },
+  { id: 'trivy', summary: 'vulnerable packages, risky config and secrets in a project folder', installed: true, network: true },
+  { id: 'grype', summary: 'vulnerable packages in a project folder (offline DB after the first update)', installed: false, network: true },
+];
+export const toolsLocalList = (): LocalToolInfo[] => LOCAL_MOCK.map((t) => ({ ...t }));
+export function toolsRunLocal(tool: string, folder: string): ToolOutcome {
+  const t = LOCAL_MOCK.find((x) => x.id === tool);
+  if (!t) throw new Error(`no such tool: ${tool}`);
+  if (!t.installed) throw new Error(`${tool} is not installed.`);
+  if (!folder.trim()) throw new Error('choose a project folder first');
+  const label = folder.split('/').filter(Boolean).pop() ?? 'project';
+  const F = (sev: Sev, title: string, endpoint: string, note: string): ToolOutcome['findings'][number] => ({ check_id: tool, title, severity: sev, host: label, endpoint, remediation: 'Rotate the credential and remove it from the code and history.', evidence: { request: `${tool} on ${label}`, note, snippet: null } });
+  return tool === 'gitleaks'
+    ? { command: `gitleaks detect --source ${folder} --no-git --redact …`, duration_ms: 1400, exit_ok: true, timed_out: false, note: null, artifacts: [], findings: [F('high', 'Secret committed: AWS Access Key', 'config/deploy.js:12', 'gitleaks rule aws-access-token matched at config/deploy.js:12. The value is redacted.')], facts: ['gitleaks: 1 secret(s) found'] }
+    : { command: `trivy fs --quiet --format json ${folder}`, duration_ms: 5200, exit_ok: true, timed_out: false, note: null, artifacts: [], findings: [F('high', 'lodash 4.17.15: CVE-2020-8203', 'package-lock.json', 'prototype pollution (package-lock.json). Fixed in 4.17.19.'), F('medium', 'Root user', 'Dockerfile', 'Image runs as root')], facts: ['trivy: 2 issue(s) found'] };
+}
+
+export function mockIntel(host: string, sources: IntelSource[]): IntelReport {
+  const use: IntelSource[] = sources.length ? sources : ['ct', 'wayback', 'common_crawl'];
+  const label = { ct: 'crt.sh (certificate transparency)', wayback: 'Wayback Machine', common_crawl: 'Common Crawl' } as const;
+  const names = use.includes('ct') ? [host, `www.${host}`, `api.${host}`, `staging.${host}`, `legacy-admin.${host}`, `vpn.${host}`] : [];
+  const urls = use.includes('wayback') ? [
+    { url: `https://${host}/backup.sql`, status: 200, source: 'wayback' as const, why: 'a file type that often holds secrets or backups' },
+    { url: `https://${host}/api/export?token=[redacted]`, status: 200, source: 'wayback' as const, why: 'a credential-like value in the query string' },
+    { url: `https://${host}/about`, status: 200, source: 'wayback' as const, why: null },
+  ] : [];
+  const f = (sev: Sev, title: string, note: string, snippet: string | null) => ({ check_id: 'intel-ct', title, severity: sev, host, endpoint: '/', remediation: 'Check each is intended and maintained.', evidence: { request: `public records for ${host}`, note, snippet } });
+  return {
+    host, domain: host.split('.').slice(-2).join('.'), wildcard_certs: 0,
+    sources: use.map((s) => ({ source: s, label: label[s], ok: true, count: s === 'ct' ? names.length : urls.length, error: null })),
+    names, unscoped: names.filter((n) => n !== host && n !== `www.${host}`), urls,
+    findings: [
+      ...(names.length ? [f('info', 'Host names under your domain that are not in your scope file', `${names.length - 2} name(s) appear in public certificate-transparency logs but are not in your scope file.`, names.slice(2).join('\n')), f('low', 'Non-production or admin host names are public', '3 certificate name(s) suggest staging, admin or internal systems.', `staging.${host}\nlegacy-admin.${host}\nvpn.${host}`)] : []),
+      ...(urls.length ? [{ ...f('medium', 'Credentials may be exposed in archived URLs', '2 archived URL(s) for this host look sensitive.', urls.slice(0, 2).map((u) => u.url).join('\n')), check_id: 'intel-archive' }] : []),
+    ],
+  };
 }

@@ -59,7 +59,7 @@ enum ToolsAction {
     List,
     /// Run one tool against one in-scope host
     Run {
-        /// Tool id: subfinder, dnsx, httpx, tlsx, whatweb, wafw00f, katana, naabu, nmap, ffuf, feroxbuster, dalfox, nikto, sqlmap
+        /// Tool id: subfinder, dnsx, httpx, tlsx, whatweb, wafw00f, katana, screenshot, naabu, nmap, ffuf, feroxbuster, dalfox, nikto, testssl, sqlmap
         tool: String,
         /// Host as written in scope.yaml
         host: String,
@@ -67,6 +67,20 @@ enum ToolsAction {
         #[arg(long)]
         active: bool,
         /// Kill the tool after this many seconds (default 300)
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run gitleaks, trivy or grype on a folder of your own code. No host, no network target; trivy and grype
+    /// download a vulnerability database, so they are refused in Tor mode.
+    Local {
+        /// gitleaks | trivy | grype
+        tool: String,
+        /// Project folder
+        #[arg(default_value = ".")]
+        path: PathBuf,
         #[arg(long, default_value_t = 300)]
         timeout: u64,
         /// Print JSON instead of text
@@ -182,6 +196,19 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Public-record lookups for a host: certificate-transparency logs (crt.sh), Wayback Machine, Common Crawl.
+    /// NOTE: contacts those third-party archives, not your servers (like `rdap`, a deliberate out-of-scope
+    /// request): opt-in only, for a host in your scope file, Tor-aware and audit-logged. Nothing it finds is contacted.
+    Intel {
+        /// Host as written in scope.yaml
+        host: String,
+        /// Comma-separated subset of: ct, wayback, commoncrawl (default: all)
+        #[arg(long, value_delimiter = ',')]
+        sources: Vec<String>,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
     /// Offline scan of a local directory for committed secrets and risky Docker / IaC configuration.
     /// Reads files only; no network, no scope. Exits non-zero if anything is found.
     Code {
@@ -198,11 +225,24 @@ enum Command {
         #[command(subcommand)]
         action: ToolsAction,
     },
+    /// Write a CycloneDX 1.5 SBOM (JSON) for a project, from its lockfiles. Offline: reads your files only.
+    /// If the project has been audited, its known vulnerabilities are attached.
+    Sbom {
+        /// Project directory
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Output file (default: <project>.cdx.json in the current directory; `-` prints to stdout)
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+        /// Leave out vulnerabilities from the latest audit
+        #[arg(long)]
+        no_vulns: bool,
+    },
     /// Read-only recon of an in-scope host: DNS records, HTTP fingerprint and redirect chain,
     /// robots/sitemap/security.txt, advertised methods. Same scope, ownership, rate limit and audit log as a scan.
     Recon {
         host: String,
-        /// Comma-separated subset of: dns,http,tls,headers,page,files,methods,email,apispec,takeover,js (default: all).
+        /// Comma-separated subset of: dns,http,tls,headers,page,files,methods,email,apispec,takeover,js,cors,favicon (default: all).
         #[arg(long, value_delimiter = ',')]
         tools: Vec<String>,
         /// Print JSON instead of text.
@@ -367,6 +407,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Traffic { action } => traffic_cmd(&cli.scope, &db_path, action).await,
         Command::Rdap { host, json } => rdap_cmd(Scope::load(&cli.scope)?, host, json).await,
         Command::Code { path, json } => code_cmd(path, json),
+        Command::Intel { host, sources, json } => intel_cmd(Scope::load(&cli.scope)?, host, sources, json).await,
+        Command::Sbom { path, out, no_vulns } => sbom_cmd(&db_path, path, out, no_vulns),
         Command::Tools { action } => tools_cmd(Scope::load(&cli.scope)?, action).await,
         Command::Recon { host, tools, json } => recon_cmd(Scope::load(&cli.scope)?, host, tools, json).await,
         Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates } => {
@@ -538,6 +580,22 @@ fn code_cmd(path: PathBuf, json: bool) -> Result<ExitCode> {
     Ok(if report.findings.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) })
 }
 
+fn sbom_cmd(db: &Path, path: PathBuf, out: Option<PathBuf>, no_vulns: bool) -> Result<ExitCode> {
+    let store = if no_vulns { None } else { Store::open(db).ok() };
+    let (label, bom, n) = vulnpilot_core::sbom::for_path(&path, store.as_ref()).with_context(|| format!("reading {}", path.display()))?;
+    let text = serde_json::to_string_pretty(&bom)?;
+    let vulns = bom["vulnerabilities"].as_array().map(Vec::len).unwrap_or(0);
+    match out.as_deref() {
+        Some(p) if p == Path::new("-") => println!("{text}"),
+        o => {
+            let file = o.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(format!("{label}.cdx.json")));
+            std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
+            eprintln!("wrote {} ({n} components, {vulns} vulnerabilities)", file.display());
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn tools_cmd(scope: Scope, action: ToolsAction) -> Result<ExitCode> {
     use vulnpilot_core::tools;
     match action {
@@ -585,7 +643,66 @@ async fn tools_cmd(scope: Scope, action: ToolsAction) -> Result<ExitCode> {
             }
             Ok(if outcome.findings.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) })
         }
+        ToolsAction::Local { tool, path, timeout, json } => {
+            let t = tools::local_by_id(&tool).with_context(|| format!("unknown local tool `{tool}` (use gitleaks, trivy or grype)"))?;
+            let opts = tools::RunOptions { audit_log: Some(paths::audit_log_path()), timeout: std::time::Duration::from_secs(timeout), ..Default::default() };
+            let outcome = tools::run_local(t, &path, vulnpilot_core::tor::is_on(), &opts).await.map_err(|r| anyhow::anyhow!("{r}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!("$ {}", outcome.command);
+                println!("{} in {} ms{}", if outcome.exit_ok { "finished" } else if outcome.timed_out { "timed out" } else { "exited non-zero" }, outcome.duration_ms, outcome.note.as_deref().map(|n| format!(" — {n}")).unwrap_or_default());
+                for f in &outcome.findings {
+                    println!("  [{}] {} — {}", f.severity.label(), f.location(), f.title);
+                }
+                for fact in &outcome.facts {
+                    println!("  {fact}");
+                }
+            }
+            Ok(if outcome.findings.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(2) })
+        }
     }
+}
+
+async fn intel_cmd(scope: Scope, host: String, sources: Vec<String>, json: bool) -> Result<ExitCode> {
+    use vulnpilot_core::intel::{self, Source};
+    let entry = scope.find_host(&host).cloned().with_context(|| format!("{host} is not in the scope file: add it before looking up public records"))?;
+    let sources: Vec<Source> = if sources.is_empty() {
+        Source::ALL.to_vec()
+    } else {
+        sources.iter().map(|s| Source::parse(s).with_context(|| format!("unknown source `{s}` (use ct, wayback, commoncrawl)"))).collect::<Result<_>>()?
+    };
+    let audit = vulnpilot_core::audit::AuditLog::open(Some(&paths::audit_log_path()))?;
+    let rep = intel::run(&scope, &entry, &sources, &audit).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rep)?);
+    } else {
+        println!("public records for {} (domain {})", rep.host, rep.domain);
+        for s in &rep.sources {
+            match &s.error {
+                None => println!("  ok   {:<34} {} entries", s.label, s.count),
+                Some(e) => println!("  FAIL {:<34} {e}", s.label),
+            }
+        }
+        if !rep.unscoped.is_empty() {
+            println!("\nnames in CT logs that are not in your scope file ({}):", rep.unscoped.len());
+            for n in rep.unscoped.iter().take(60) {
+                println!("  {n}");
+            }
+        }
+        let hot: Vec<_> = rep.urls.iter().filter(|u| u.why.is_some()).collect();
+        if !hot.is_empty() {
+            println!("\narchived URLs that look sensitive ({}):", hot.len());
+            for u in hot.iter().take(40) {
+                println!("  {} — {}", u.url, u.why.as_deref().unwrap_or(""));
+            }
+        }
+        println!("\n{} finding(s). Nothing listed above was contacted.", rep.findings.len());
+        for f in &rep.findings {
+            println!("  [{}] {}", f.severity.label(), f.title);
+        }
+    }
+    Ok(if rep.findings.iter().any(|f| f.severity >= vulnpilot_core::Severity::Low) { ExitCode::from(2) } else { ExitCode::SUCCESS })
 }
 
 async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -> Result<ExitCode> {
@@ -593,7 +710,7 @@ async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -
     let tools: Vec<Tool> = if tools.is_empty() {
         Tool::ALL.to_vec()
     } else {
-        tools.iter().map(|t| Tool::parse(t).with_context(|| format!("unknown recon tool `{t}` (use dns, http, tls, headers, page, files, methods, email, apispec, takeover, js)"))).collect::<Result<_>>()?
+        tools.iter().map(|t| Tool::parse(t).with_context(|| format!("unknown recon tool `{t}` (use dns, http, tls, headers, page, files, methods, email, apispec, takeover, js, cors, favicon)"))).collect::<Result<_>>()?
     };
     let stop = new_stop_flag();
     {

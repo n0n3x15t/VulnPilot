@@ -93,7 +93,7 @@ export interface ScanResultView {
 }
 export type ScanDone = { ok: ScanResultView } | { error: string };
 
-export type ReconTool = 'dns' | 'http' | 'tls' | 'headers' | 'page' | 'files' | 'methods' | 'email' | 'apispec' | 'takeover' | 'js';
+export type ReconTool = 'dns' | 'http' | 'tls' | 'headers' | 'page' | 'files' | 'methods' | 'email' | 'apispec' | 'takeover' | 'js' | 'cors' | 'favicon';
 export interface DnsRecon { addresses: string[]; cname: string[]; ns: string[]; mx: string[]; txt: string[]; caa: string[]; soa: string[]; spf: string | null; dmarc: string | null; mta_sts: string | null; tls_rpt: string | null; bimi: string | null; errors: string[] }
 export interface Hop { url: string; status: number; location: string | null; note: string | null }
 export interface HttpRecon {
@@ -115,11 +115,21 @@ export interface TakeoverResult { cname: string[]; provider: string | null; vuln
 export interface JsRecon { scripts_analysed: number; libraries: string[]; endpoints: string[]; secret_hits: string[] }
 export interface ReconFinding { check_id: string; title: string; severity: Sev; host: string; endpoint: string; remediation: string; evidence: { request: string; note: string; snippet: string | null } }
 export type ScriptChange = { kind: 'added'; src: string; third_party: boolean; integrity: boolean } | { kind: 'removed'; src: string } | { kind: 'integrity_lost'; src: string };
-export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; tls: TlsRecon | null; headers: HeadersRecon | null; page: PageRecon | null; files: FileRecon[]; methods: MethodsRecon | null; email: EmailRecon | null; api_spec: ApiSpecHit[]; takeover: TakeoverResult | null; js: JsRecon | null; findings: ReconFinding[]; script_changes: ScriptChange[]; stopped: boolean }
+export interface CorsRow { path: string; kind: string; origin: string; acao: string | null; credentials: boolean; verdict: 'reflected' | 'wildcard' | 'not allowed' }
+export interface CorsRecon { rows: CorsRow[]; errors: string[] }
+export interface FaviconInfo { url: string; found: boolean; status: number | null; bytes: number; content_type: string | null; mmh3: number | null; sha256: string | null; shodan_query: string | null; note: string | null }
+export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; tls: TlsRecon | null; headers: HeadersRecon | null; page: PageRecon | null; files: FileRecon[]; methods: MethodsRecon | null; email: EmailRecon | null; api_spec: ApiSpecHit[]; takeover: TakeoverResult | null; js: JsRecon | null; cors: CorsRecon | null; favicon: FaviconInfo | null; findings: ReconFinding[]; script_changes: ScriptChange[]; stopped: boolean }
 
 // External security tools (nmap, httpx, dalfox, sqlmap, …)
 export interface ToolInfo { id: string; summary: string; intensity: 'passive' | 'active'; installed: boolean; via_scan: boolean }
-export interface ToolOutcome { command: string; duration_ms: number; exit_ok: boolean; timed_out: boolean; findings: ReconFinding[]; facts: string[]; note: string | null }
+export interface ToolOutcome { command: string; duration_ms: number; exit_ok: boolean; timed_out: boolean; findings: ReconFinding[]; facts: string[]; note: string | null; artifacts: string[] }
+export interface LocalToolInfo { id: string; summary: string; installed: boolean; network: boolean }
+
+// Public-record lookups (certificate transparency, Wayback, Common Crawl)
+export type IntelSource = 'ct' | 'wayback' | 'common_crawl';
+export interface IntelSourceResult { source: IntelSource; label: string; ok: boolean; count: number; error: string | null }
+export interface HistUrl { url: string; status: number | null; source: IntelSource; why: string | null }
+export interface IntelReport { host: string; domain: string; sources: IntelSourceResult[]; names: string[]; unscoped: string[]; wildcard_certs: number; urls: HistUrl[]; findings: ReconFinding[] }
 
 export interface AddTargetResult { host: string; scheme: 'http' | 'https'; added: boolean; scope_path: string; needs_ownership_proof: boolean }
 
