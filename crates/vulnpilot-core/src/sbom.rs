@@ -154,6 +154,72 @@ pub fn for_path(path: &std::path::Path, store: Option<&crate::store::Store>) -> 
     Ok((label, bom, n))
 }
 
+/// CycloneDX BOM of the technologies detected on websites (`stack`): web components, with the CVEs attached to
+/// each version as `vulnerabilities`. Components without a version are kept (a name and its proof still help).
+pub fn build_sites(reports: &[crate::stack::StackReport], now: OffsetDateTime) -> Value {
+    let mut components: Vec<Value> = Vec::new();
+    let mut vulns: std::collections::BTreeMap<String, Value> = Default::default();
+    for r in reports {
+        for t in &r.techs {
+            let slug: String = t.name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let bref = format!("web:{}/{}@{}", r.host, slug, t.version.as_deref().unwrap_or("unknown"));
+            let kind = match t.category.as_str() {
+                "Operating system" => "operating-system",
+                "Web server" | "Edge" | "Cache" | "Hosting" | "DNS" | "Email" => "platform",
+                "Framework" | "Front end" | "Language" => "framework",
+                "CMS" | "App" | "Commerce" => "application",
+                _ => "library",
+            };
+            let mut props = vec![
+                json!({ "name": "vulnpilot:site", "value": r.host }),
+                json!({ "name": "vulnpilot:category", "value": t.category }),
+                json!({ "name": "vulnpilot:confidence", "value": t.confidence.to_string() }),
+                json!({ "name": "vulnpilot:inferred", "value": t.inferred.to_string() }),
+            ];
+            if let Some(d) = &t.eol {
+                props.push(json!({ "name": "vulnpilot:end-of-life", "value": d }));
+            }
+            for p in t.evidence.iter().take(3) {
+                props.push(json!({ "name": "vulnpilot:evidence", "value": format!("{}: {}", p.source, p.detail) }));
+            }
+            let mut c = json!({ "type": kind, "bom-ref": bref, "name": t.name, "properties": props });
+            if let Some(v) = &t.version {
+                c["version"] = json!(v);
+            }
+            components.push(c);
+            for cve in &t.cves {
+                let e = vulns.entry(cve.id.clone()).or_insert_with(|| json!({
+                    "id": cve.id,
+                    "source": { "name": "NVD" },
+                    "description": cve.summary,
+                    "ratings": [{ "severity": cdx_severity(cve.severity), "method": "other" }],
+                    "properties": [{ "name": "vulnpilot:known-exploited", "value": cve.kev.to_string() }],
+                    "affects": [],
+                }));
+                if let Some(list) = e["affects"].as_array_mut() {
+                    list.push(json!({ "ref": bref }));
+                }
+            }
+        }
+    }
+    let stamp = now.format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
+    let mut bom = json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "metadata": {
+            "timestamp": stamp,
+            "tools": { "components": [{ "type": "application", "name": "VulnPilot", "version": env!("CARGO_PKG_VERSION") }] },
+            "component": { "type": "application", "name": "websites", "bom-ref": "project:websites" },
+        },
+        "components": components,
+    });
+    if !vulns.is_empty() {
+        bom["vulnerabilities"] = Value::Array(vulns.into_values().collect());
+    }
+    bom
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +257,20 @@ mod tests {
         assert_eq!(bom["components"].as_array().unwrap().len(), 1);
         assert_eq!(bom["metadata"]["properties"][0]["value"], "1");
         assert!(bom.get("vulnerabilities").is_none());
+    }
+
+    #[test]
+    fn site_bom_lists_detected_technologies_with_proof_and_cves() {
+        use crate::stack::{CveRef, Proof, StackReport, Tech};
+        let t = Tech { name: "Apache httpd".into(), category: "Web server".into(), version: Some("2.4.49".into()), confidence: 90, inferred: false, third_party: false,
+            evidence: vec![Proof { source: "response header".into(), detail: "Server: Apache/2.4.49".into(), matched: "Apache/2.4.49".into(), confidence: 90 }],
+            eol: None, newer_branch: None, product: None, cves: vec![CveRef { id: "CVE-2021-41773".into(), severity: Severity::Critical, summary: "s".into(), kev: true }] };
+        let r = StackReport { host: "a.example".into(), techs: vec![t], ..Default::default() };
+        let bom = build_sites(&[r], OffsetDateTime::UNIX_EPOCH);
+        assert_eq!(bom["components"][0]["type"], "platform");
+        assert_eq!(bom["components"][0]["version"], "2.4.49");
+        assert_eq!(bom["vulnerabilities"][0]["id"], "CVE-2021-41773");
+        assert_eq!(bom["vulnerabilities"][0]["affects"][0]["ref"], bom["components"][0]["bom-ref"]);
     }
 
     #[test]

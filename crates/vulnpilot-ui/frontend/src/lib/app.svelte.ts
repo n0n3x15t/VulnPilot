@@ -5,9 +5,9 @@ import { api, inTauri } from './api';
 import { GENERATED_THEMES } from './themes.generated';
 import type { ScanDone, ScanEvent, ScanOptions, TorStatus } from './types';
 
-export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev', 'history', 'recon', 'traffic', 'tools'] as const;
+export const TABS = ['overview', 'targets', 'scan', 'findings', 'stack', 'packages', 'kev', 'history', 'recon', 'traffic', 'tools'] as const;
 export type Tab = (typeof TABS)[number];
-export const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', targets: 'Targets', scan: 'Scan', findings: 'Findings', packages: 'Packages', kev: 'KEV feed', history: 'History', recon: 'Recon', traffic: 'Traffic', tools: 'Tools' };
+export const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', targets: 'Targets', scan: 'Scan', findings: 'Findings', stack: 'Stack', packages: 'Packages', kev: 'KEV feed', history: 'History', recon: 'Recon', traffic: 'Traffic', tools: 'Tools' };
 
 // The first four are hand-tuned in app.css; the rest are generated into themes.css by scripts/gen-themes.py.
 const BUILTIN = [
@@ -52,7 +52,9 @@ class AppState {
   theme = $state<ThemeId>('graphite');
   /** `all`, a host, or `deps:<project>`: what Findings and Recon show. */
   site = $state('all');
-  reconSite = $state<string | null>(null);
+  /** Recon, Tools and Stack work on one website: the shared site scope, or none while it is `all` or a package project. */
+  get reconSite(): string | null { return this.site === 'all' || this.site.startsWith('deps:') ? null : this.site; }
+  set reconSite(v: string | null) { if (v) { this.site = v; this.selectedFinding = null; } }
   selectedFinding = $state<string | null>(null);
   version = $state(0); // bumped when stored data may have changed, so screens reload
   toast = $state<string | null>(null);

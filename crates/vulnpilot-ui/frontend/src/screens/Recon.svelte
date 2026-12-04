@@ -3,6 +3,7 @@
   import { app } from '../lib/app.svelte';
   import type { IntelReport, ReconReport, ReconTool, TargetRow } from '../lib/types';
   import Sev from '../components/Sev.svelte';
+  import ScopeBar from '../components/ScopeBar.svelte';
 
   const TOOLS: { id: ReconTool; label: string; hint: string }[] = [
     { id: 'dns', label: 'DNS', hint: 'A/AAAA, CNAME, NS, MX, TXT, CAA, SOA, SPF, DMARC, MTA-STS, TLS-RPT, BIMI' },
@@ -17,11 +18,12 @@
     { id: 'takeover', label: 'Takeover', hint: 'dangling CNAME pointing at an unclaimed provider resource' },
     { id: 'js', label: 'JavaScript', hint: 'old libraries, leaked secrets (redacted), API endpoints in your scripts' },
     { id: 'cors', label: 'CORS', hint: 'Origin probes: arbitrary, null, look-alike domains and plain http; reads Access-Control-* only' },
+    { id: 'stack', label: 'Stack', hint: 'technology detection from the home response and the site\'s own DNS; results appear on the Stack screen' },
     { id: 'favicon', label: 'Favicon', hint: 'icon hash (Shodan style) for finding the same site or product elsewhere' },
   ];
 
   let targets = $state<TargetRow[]>([]);
-  let picked = $state<Record<ReconTool, boolean>>({ dns: true, http: true, tls: true, headers: true, page: true, files: true, methods: true, email: true, apispec: true, takeover: true, js: true, cors: true, favicon: true });
+  let picked = $state<Record<ReconTool, boolean>>({ dns: true, http: true, tls: true, headers: true, page: true, files: true, methods: true, email: true, apispec: true, takeover: true, js: true, cors: true, favicon: true, stack: true });
   let busy = $state(false);
   let reports = $state<Record<string, { r: ReconReport; at: string; ms: number }>>({});
   let error = $state<string | null>(null);
@@ -76,11 +78,8 @@
       <button class="btn primary" onclick={run} disabled={busy || !host || !any}>{busy ? 'running…' : current ? '▶ run again' : '▶ run recon'}</button>
     </div>
   </div>
+  <ScopeBar allowAll={false} />
   <div class="fbar" role="group" aria-label="Recon options">
-    <select class="field sitepick" value={host ?? ''} onchange={(e) => (app.reconSite = (e.currentTarget as HTMLSelectElement).value)} aria-label="Website">
-      {#each targets as t (t.host)}<option value={t.host}>{t.host}{reports[t.host] ? ` · ran ${reports[t.host].at}` : ''}</option>{/each}
-    </select>
-    <span class="sep"></span>
     {#each TOOLS as t (t.id)}<label class="chip" class:on={picked[t.id]} title={t.hint}><input type="checkbox" bind:checked={picked[t.id]} disabled={busy} style="margin:0" />{t.label}</label>{/each}
   </div>
   <div class="t-mute" style="padding:6px 18px;border-bottom:1px solid var(--line);font-size:11.5px">Read-only. Same scope check, ownership gate, rate limit and audit log as a scan. One request to the home page feeds HTTP, TLS, Headers and Page. Names and paths it finds are listed, never contacted.{host && targets.find((t) => t.host === host)?.exposure === 'internal' && app.tor?.enabled ? ' Internal host: not reachable over Tor.' : ''}</div>

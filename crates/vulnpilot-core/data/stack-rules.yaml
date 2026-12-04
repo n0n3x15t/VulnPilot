@@ -1,0 +1,305 @@
+# Built-in technology rules for `stack`. Same format as your own ~/.config/vulnpilot/stack-rules.yaml.
+# in: header (needs name) | cookie (matches the cookie NAME, never its value) | html | asset (script/link URLs)
+#     | dns-ns | dns-mx | dns-txt | dns-cname
+# pattern: a regex; its first capture group, if any, is the version.  confidence: 1-100.
+# indirect: true marks a signal that only implies the technology (the result is shown as "inferred").
+# eol: {"cycle": "YYYY-MM-DD"} matched against the version prefix; latest: "major.minor" newest known branch.
+
+# ---- web servers ----
+- name: nginx
+  category: Web server
+  product: nginx
+  signals:
+    - {in: header, name: server, pattern: '(?i)\bnginx(?:/([0-9][0-9A-Za-z.\-]*))?', confidence: 90}
+- name: Apache httpd
+  category: Web server
+  product: apache-httpd
+  signals:
+    - {in: header, name: server, pattern: '(?i)\bapache(?:/([0-9][0-9A-Za-z.\-]*))?', confidence: 90}
+- name: Microsoft IIS
+  category: Web server
+  product: microsoft-iis
+  signals:
+    - {in: header, name: server, pattern: '(?i)\bmicrosoft-iis(?:/([0-9][0-9A-Za-z.\-]*))?', confidence: 90}
+- name: LiteSpeed
+  category: Web server
+  product: litespeed
+  signals:
+    - {in: header, name: server, pattern: '(?i)\blitespeed(?:/([0-9][0-9A-Za-z.\-]*))?', confidence: 90}
+- name: OpenResty
+  category: Web server
+  product: openresty
+  signals:
+    - {in: header, name: server, pattern: '(?i)\bopenresty(?:/([0-9][0-9A-Za-z.\-]*))?', confidence: 90}
+- name: lighttpd
+  category: Web server
+  product: lighttpd
+  signals:
+    - {in: header, name: server, pattern: '(?i)\blighttpd(?:/([0-9][0-9A-Za-z.\-]*))?', confidence: 90}
+- name: Caddy
+  category: Web server
+  signals:
+    - {in: header, name: server, pattern: '(?i)^caddy', confidence: 90}
+- name: Varnish
+  category: Cache
+  signals:
+    - {in: header, name: x-varnish, pattern: '.', confidence: 90}
+    - {in: header, name: via, pattern: '(?i)varnish', confidence: 80}
+
+# ---- operating system hints from the server banner ----
+- name: Ubuntu
+  category: Operating system
+  signals:
+    - {in: header, name: server, pattern: '(?i)\(ubuntu\)', confidence: 80, indirect: true}
+- name: Debian
+  category: Operating system
+  signals:
+    - {in: header, name: server, pattern: '(?i)\(debian\)', confidence: 80, indirect: true}
+- name: CentOS
+  category: Operating system
+  signals:
+    - {in: header, name: server, pattern: '(?i)\(centos\)', confidence: 80, indirect: true}
+- name: Red Hat
+  category: Operating system
+  signals:
+    - {in: header, name: server, pattern: '(?i)\(red hat', confidence: 80, indirect: true}
+
+# ---- languages and frameworks ----
+- name: PHP
+  category: Language
+  product: php
+  eol: {"5": "2018-12-31", "7.0": "2018-12-03", "7.1": "2019-12-01", "7.2": "2020-11-30", "7.3": "2021-12-06", "7.4": "2022-11-28", "8.0": "2023-11-26", "8.1": "2025-12-31", "8.2": "2026-12-31"}
+  signals:
+    - {in: header, name: x-powered-by, pattern: '(?i)\bphp(?:/([0-9][0-9A-Za-z.\-]*))?', confidence: 92}
+    - {in: cookie, pattern: '^PHPSESSID$', confidence: 70, indirect: true}
+- name: ASP.NET
+  category: Language
+  signals:
+    - {in: header, name: x-aspnet-version, pattern: '([0-9][0-9.]*)', confidence: 95}
+    - {in: header, name: x-powered-by, pattern: '(?i)asp\.net', confidence: 90}
+    - {in: cookie, pattern: '^ASP\.NET_SessionId$', confidence: 75, indirect: true}
+- name: Java servlet
+  category: Language
+  signals:
+    - {in: cookie, pattern: '^JSESSIONID$', confidence: 65, indirect: true}
+- name: Express
+  category: Framework
+  signals:
+    - {in: header, name: x-powered-by, pattern: '(?i)^express', confidence: 90}
+- name: Ruby on Rails
+  category: Framework
+  signals:
+    - {in: header, name: x-runtime, pattern: '^[0-9.]+$', confidence: 55, indirect: true}
+    - {in: cookie, pattern: '^_[a-z0-9_]+_session$', confidence: 40, indirect: true}
+    - {in: html, pattern: '(?i)<meta[^>]+name=[\x22\x27]csrf-param[\x22\x27]', confidence: 50, indirect: true}
+- name: Laravel
+  category: Framework
+  signals:
+    - {in: cookie, pattern: '^laravel_session$', confidence: 90}
+    - {in: cookie, pattern: '^XSRF-TOKEN$', confidence: 45, indirect: true}
+- name: Django
+  category: Framework
+  signals:
+    - {in: cookie, pattern: '^csrftoken$', confidence: 60, indirect: true}
+    - {in: html, pattern: '(?i)name=[\x22\x27]csrfmiddlewaretoken[\x22\x27]', confidence: 70, indirect: true}
+- name: Next.js
+  category: Framework
+  signals:
+    - {in: header, name: x-powered-by, pattern: '(?i)next\.js', confidence: 95}
+    - {in: asset, pattern: '/_next/static/', confidence: 90}
+- name: Nuxt
+  category: Framework
+  signals:
+    - {in: asset, pattern: '/_nuxt/', confidence: 90}
+
+# ---- CMS and commerce ----
+- name: WordPress
+  category: CMS
+  product: wordpress
+  signals:
+    - {in: html, pattern: '(?is)<meta[^>]+name=[\x22\x27]generator[\x22\x27][^>]*content=[\x22\x27]WordPress ([0-9][0-9.]*)', confidence: 97}
+    - {in: asset, pattern: '/wp-includes/', confidence: 85}
+    - {in: asset, pattern: '/wp-content/', confidence: 85}
+    - {in: html, pattern: '(?i)<link[^>]+rel=[\x22\x27]https://api\.w\.org/', confidence: 80}
+- name: WooCommerce
+  category: App
+  product: wp-plugin:woocommerce
+  signals:
+    - {in: asset, pattern: '/wp-content/plugins/woocommerce/[^\s"\x27<>]*?[?&]ver=([0-9][0-9.]*)', confidence: 85}
+    - {in: asset, pattern: '/wp-content/plugins/woocommerce/', confidence: 80}
+- name: Drupal
+  category: CMS
+  eol: {"7": "2025-01-05", "8": "2021-11-02", "9": "2023-11-01"}
+  signals:
+    - {in: html, pattern: '(?is)<meta[^>]+name=[\x22\x27]generator[\x22\x27][^>]*content=[\x22\x27]Drupal ([0-9][0-9.]*)', confidence: 95}
+    - {in: header, name: x-generator, pattern: '(?i)drupal ([0-9][0-9.]*)', confidence: 95}
+    - {in: asset, pattern: '/sites/default/files/', confidence: 80}
+- name: Joomla
+  category: CMS
+  eol: {"3": "2023-08-17"}
+  signals:
+    - {in: html, pattern: '(?is)<meta[^>]+name=[\x22\x27]generator[\x22\x27][^>]*content=[\x22\x27]Joomla!?[^\x22\x27]*?([0-9][0-9.]*)?[\x22\x27]', confidence: 95}
+- name: Shopify
+  category: Commerce
+  signals:
+    - {in: asset, pattern: '//cdn\.shopify\.com/', confidence: 95}
+    - {in: header, name: x-shopid, pattern: '.', confidence: 95}
+- name: Magento
+  category: Commerce
+  signals:
+    - {in: asset, pattern: '/static/version[0-9]+/', confidence: 85}
+    - {in: cookie, pattern: '^mage-cache-sessid$', confidence: 80}
+- name: Ghost
+  category: CMS
+  signals:
+    - {in: html, pattern: '(?is)<meta[^>]+name=[\x22\x27]generator[\x22\x27][^>]*content=[\x22\x27]Ghost ([0-9][0-9.]*)', confidence: 95}
+- name: Wix
+  category: CMS
+  signals:
+    - {in: asset, pattern: '//static\.parastorage\.com/', confidence: 90}
+- name: Squarespace
+  category: CMS
+  signals:
+    - {in: asset, pattern: '//static1\.squarespace\.com/', confidence: 90}
+
+# ---- front end ----
+- name: jQuery
+  category: Front end
+  product: jquery
+  latest: "3.7"
+  signals:
+    - {in: asset, pattern: '(?i)jquery[-.]([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:\.min)?\.js', confidence: 95}
+    - {in: asset, pattern: '(?i)/jquery(?:\.min)?\.js', confidence: 80}
+- name: Bootstrap
+  category: Front end
+  eol: {"2": "2013-08-19", "3": "2019-07-24", "4": "2023-01-01"}
+  latest: "5.3"
+  signals:
+    - {in: asset, pattern: '(?i)bootstrap[-.@]?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:\.min)?\.(?:js|css)', confidence: 92}
+    - {in: asset, pattern: '(?i)/bootstrap(?:\.bundle)?(?:\.min)?\.(?:js|css)', confidence: 80}
+- name: React
+  category: Front end
+  signals:
+    - {in: asset, pattern: '(?i)react(?:-dom)?(?:\.production)?(?:\.min)?\.js', confidence: 80}
+    - {in: html, pattern: '(?i)data-reactroot|id=[\x22\x27]__next[\x22\x27]|id=[\x22\x27]root[\x22\x27]', confidence: 45, indirect: true}
+- name: Vue.js
+  category: Front end
+  signals:
+    - {in: asset, pattern: '(?i)vue(?:\.runtime)?(?:\.global)?(?:\.prod)?(?:\.min)?\.js', confidence: 80}
+    - {in: html, pattern: '(?i)\sdata-v-[0-9a-f]{6,8}', confidence: 60, indirect: true}
+- name: Angular
+  category: Front end
+  signals:
+    - {in: html, pattern: '(?i)ng-version=[\x22\x27]([0-9][0-9.]*)[\x22\x27]', confidence: 95}
+- name: AngularJS
+  category: Front end
+  eol: {"1": "2022-01-01"}
+  signals:
+    - {in: asset, pattern: '(?i)angular(?:\.min)?\.js', confidence: 80}
+    - {in: html, pattern: '(?i)\sng-app\b', confidence: 70}
+
+# ---- CDN / WAF / edge ----
+- name: Cloudflare
+  category: Edge
+  signals:
+    - {in: header, name: cf-ray, pattern: '.', confidence: 95}
+    - {in: header, name: server, pattern: '(?i)^cloudflare', confidence: 95}
+    - {in: dns-ns, pattern: '(?i)\.ns\.cloudflare\.com\.?$', confidence: 70, indirect: true}
+- name: Amazon CloudFront
+  category: Edge
+  signals:
+    - {in: header, name: x-amz-cf-id, pattern: '.', confidence: 95}
+    - {in: header, name: via, pattern: '(?i)cloudfront', confidence: 90}
+- name: Fastly
+  category: Edge
+  signals:
+    - {in: header, name: x-served-by, pattern: '(?i)cache-', confidence: 80}
+    - {in: header, name: x-fastly-request-id, pattern: '.', confidence: 95}
+- name: Akamai
+  category: Edge
+  signals:
+    - {in: header, name: server, pattern: '(?i)akamaighost|akamainetworkstorage', confidence: 90}
+- name: Sucuri
+  category: Edge
+  signals:
+    - {in: header, name: x-sucuri-id, pattern: '.', confidence: 95}
+- name: Vercel
+  category: Hosting
+  signals:
+    - {in: header, name: x-vercel-id, pattern: '.', confidence: 95}
+    - {in: header, name: server, pattern: '(?i)^vercel', confidence: 90}
+- name: Netlify
+  category: Hosting
+  signals:
+    - {in: header, name: x-nf-request-id, pattern: '.', confidence: 95}
+    - {in: header, name: server, pattern: '(?i)^netlify', confidence: 90}
+- name: Amazon S3
+  category: Hosting
+  signals:
+    - {in: header, name: server, pattern: '(?i)^amazons3', confidence: 95}
+- name: AWS Route 53
+  category: DNS
+  signals:
+    - {in: dns-ns, pattern: '(?i)awsdns-', confidence: 90}
+
+# ---- email ----
+- name: Google Workspace
+  category: Email
+  signals:
+    - {in: dns-mx, pattern: '(?i)(?:aspmx\.l\.google\.com|googlemail\.com)\.?$', confidence: 95}
+    - {in: dns-txt, pattern: '(?i)include:_spf\.google\.com', confidence: 80}
+- name: Microsoft 365
+  category: Email
+  signals:
+    - {in: dns-mx, pattern: '(?i)\.mail\.protection\.outlook\.com\.?$', confidence: 95}
+    - {in: dns-txt, pattern: '(?i)include:spf\.protection\.outlook\.com', confidence: 80}
+- name: SendGrid
+  category: Email
+  signals:
+    - {in: dns-txt, pattern: '(?i)include:sendgrid\.net', confidence: 90}
+- name: Amazon SES
+  category: Email
+  signals:
+    - {in: dns-txt, pattern: '(?i)include:amazonses\.com', confidence: 90}
+- name: Mailgun
+  category: Email
+  signals:
+    - {in: dns-txt, pattern: '(?i)include:mailgun\.org', confidence: 90}
+
+# ---- third-party scripts ----
+- name: Google Tag Manager
+  category: Third party
+  signals:
+    - {in: asset, pattern: '//www\.googletagmanager\.com/gtm\.js', confidence: 98}
+- name: Google Analytics
+  category: Third party
+  signals:
+    - {in: asset, pattern: '//www\.google-analytics\.com/|//www\.googletagmanager\.com/gtag/js', confidence: 98}
+- name: Hotjar
+  category: Third party
+  signals:
+    - {in: asset, pattern: '//static\.hotjar\.com/', confidence: 98}
+- name: Stripe.js
+  category: Third party
+  signals:
+    - {in: asset, pattern: '//js\.stripe\.com/', confidence: 98}
+- name: Meta Pixel
+  category: Third party
+  signals:
+    - {in: asset, pattern: '//connect\.facebook\.net/', confidence: 98}
+- name: Intercom
+  category: Third party
+  signals:
+    - {in: asset, pattern: '//widget\.intercom\.io/|//js\.intercomcdn\.com/', confidence: 98}
+- name: reCAPTCHA
+  category: Third party
+  signals:
+    - {in: asset, pattern: '//www\.(?:google|recaptcha)\.(?:com|net)/recaptcha/', confidence: 98}
+- name: Segment
+  category: Third party
+  signals:
+    - {in: asset, pattern: '//cdn\.segment\.com/', confidence: 98}
+- name: Sentry
+  category: Third party
+  signals:
+    - {in: asset, pattern: '//browser\.sentry-cdn\.com/|//js\.sentry-cdn\.com/', confidence: 98}

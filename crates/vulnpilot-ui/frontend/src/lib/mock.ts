@@ -3,7 +3,7 @@
 // the UI must show them as inert text.
 import type {
   AddTargetResult, DiffView, FindingDetail, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
-  ReconReport, ReconTool, ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow, TorStatus,
+  ReconReport, ReconTool, ScanDone, StackReport, StackTech, StackView, ScanEvent, ScanOptions, ScopeState, TargetRow, TorStatus,
 } from './types';
 
 const iso = (daysAgo: number, h = 9, m = 12) => new Date(Date.UTC(2026, 11, 3, h, m) - daysAgo * 86400000).toISOString();
@@ -178,7 +178,7 @@ export function simulateScan(opts: ScanOptions, emit: (e: ScanEvent) => void, do
 }
 
 export function mockRecon(host: string, tools: ReconTool[]): ReconReport {
-  const all: ReconTool[] = ['dns', 'http', 'tls', 'headers', 'page', 'files', 'methods', 'email', 'apispec', 'takeover', 'js', 'cors', 'favicon'];
+  const all: ReconTool[] = ['dns', 'http', 'tls', 'headers', 'page', 'files', 'methods', 'email', 'apispec', 'takeover', 'js', 'cors', 'favicon', 'stack'];
   const use = tools.length ? tools : all;
   const want = (x: ReconTool) => use.includes(x);
   const findings: ReconReport['findings'] = [];
@@ -192,6 +192,7 @@ export function mockRecon(host: string, tools: ReconTool[]): ReconReport {
   if (corsRows.some((r) => r.kind === 'null' && r.verdict === 'reflected' && r.credentials)) findings.push({ check_id: 'cors-probe', title: 'CORS trusts the null origin with credentials', severity: 'high', host, endpoint: '/', remediation: 'Compare the Origin against an allowlist of exact, trusted origins. Never trust null.', evidence: { request: 'GET / (Origin: null)', note: 'Access-Control-Allow-Origin: null; credentials allowed: yes.', snippet: null } });
   return {
     host, tools: use, stopped: false, findings,
+    stack: want('stack') ? mockStack().sites.find((x) => x.host === host) ?? mockStack().sites[0] : null,
     cors: want('cors') ? { rows: corsRows, errors: [] } : null,
     favicon: want('favicon') ? { url: `https://${host}/favicon.ico`, found: true, status: 200, bytes: 1150, content_type: 'image/x-icon', mmh3: -1840324437, sha256: '3f7a9c1e5b2d4a6089ab12cd34ef5678901a2b3c4d5e6f708192a3b4c5d6e7f8', shodan_query: 'http.favicon.hash:-1840324437', note: null } : null,
     script_changes: want('page') ? [{ kind: 'added', src: 'https://cdn.analytics.test/tag.js', third_party: true, integrity: false }, { kind: 'removed', src: 'https://old.cdn.test/legacy.js' }] : [],
@@ -427,4 +428,49 @@ export function mockIntel(host: string, sources: IntelSource[]): IntelReport {
       ...(urls.length ? [{ ...f('medium', 'Credentials may be exposed in archived URLs', '2 archived URL(s) for this host look sensitive.', urls.slice(0, 2).map((u) => u.url).join('\n')), check_id: 'intel-archive' }] : []),
     ],
   };
+}
+
+// ---- Stack ---------------------------------------------------------------------------------------------------
+const proof = (source: string, detail: string, matched: string, confidence: number) => ({ source, detail, matched, confidence });
+const tech = (name: string, category: string, version: string | null, confidence: number, evidence: StackTech['evidence'], over: Partial<StackTech> = {}): StackTech =>
+  ({ name, category, version, confidence, inferred: false, third_party: category === 'Third party', evidence, eol: null, newer_branch: null, cves: [], ...over });
+const nginxOld = () => tech('nginx', 'Web server', '1.18.0', 90, [proof('response header', 'server: nginx/1.18.0 (Ubuntu)', 'nginx/1.18.0', 90)],
+  { cves: [{ id: 'CVE-2021-23017', severity: 'high', summary: 'resolver off-by-one', kev: false }] });
+const phpOld = () => tech('PHP', 'Language', '7.4.3', 97, [proof('response header', 'x-powered-by: PHP/7.4.3', 'PHP/7.4.3', 92), proof('cookie name', 'Set-Cookie: PHPSESSID=…', 'PHPSESSID', 70)], { eol: '2022-11-28' });
+const jq = (v: string, over: Partial<StackTech> = {}) => tech('jQuery', 'Front end', v, 95, [proof('asset url', `/wp-includes/js/jquery/jquery-${v}.min.js`, `jquery-${v}.min.js`, 95)], over);
+const cf = () => tech('Cloudflare', 'Edge', null, 99, [proof('response header', 'cf-ray: 8f3a-FRA', 'cf-ray', 95), proof('dns NS', 'ns1.ns.cloudflare.com.', 'ns.cloudflare.com.', 70)]);
+const gws = () => tech('Google Workspace', 'Email', null, 98, [proof('dns MX', '1 aspmx.l.google.com.', 'aspmx.l.google.com.', 95)]);
+const hotjar = () => tech('Hotjar', 'Third party', null, 98, [proof('asset url', 'https://static.hotjar.com/c/hotjar-3412345.js?sv=6', '//static.hotjar.com/', 98)]);
+const at = (n: number) => iso(n);
+
+export function mockStack(): StackView {
+  const sites: StackReport[] = [
+    { host: 'example.com', at: at(0), notes: [], changes: [], techs: [cf(), gws(), jq('3.7.1'), tech('nginx', 'Web server', '1.25.3', 90, [proof('response header', 'server: nginx/1.25.3', 'nginx/1.25.3', 90)])] },
+    { host: 'app.example.com', at: at(0), notes: [], changes: [], techs: [
+      nginxOld(), tech('Ubuntu', 'Operating system', null, 80, [proof('response header', 'server: nginx/1.18.0 (Ubuntu)', '(Ubuntu)', 80)], { inferred: true }), phpOld(),
+      tech('WordPress', 'CMS', '6.1.1', 99, [proof('html', 'page body', '<meta name="generator" content="WordPress 6.1.1', 97), proof('asset url', '/wp-includes/js/jquery/jquery.min.js', '/wp-includes/', 85)], { cves: [{ id: 'CVE-2023-2745', severity: 'medium', summary: 'path traversal', kev: false }] }),
+      tech('WooCommerce', 'App', '7.2.0', 96, [proof('asset url', '/wp-content/plugins/woocommerce/assets/css/woocommerce.css?ver=7.2.0', '/wp-content/plugins/woocommerce/', 85)]),
+      jq('3.4.1', { newer_branch: '3.7', cves: [{ id: 'CVE-2020-11022', severity: 'medium', summary: 'XSS in htmlPrefilter', kev: false }, { id: 'CVE-2020-11023', severity: 'medium', summary: 'XSS in option elements', kev: false }] }),
+      tech('Bootstrap', 'Front end', '4.3.1', 92, [proof('asset url', '/static/bootstrap-4.3.1.min.css', 'bootstrap-4.3.1.min.css', 92)], { eol: '2023-01-01', newer_branch: '5.3' }),
+      cf(), gws(), hotjar(),
+      tech('Stripe.js', 'Third party', null, 98, [proof('asset url', 'https://js.stripe.com/v3/', '//js.stripe.com/', 98)]),
+    ] },
+    { host: 'staging.example.com', at: at(1), notes: [], changes: [], techs: [
+      tech('Apache httpd', 'Web server', '2.4.49', 90, [proof('response header', 'server: Apache/2.4.49 (Unix)', 'Apache/2.4.49', 90)], { cves: [{ id: 'CVE-2021-41773', severity: 'critical', summary: 'path traversal and RCE', kev: true }] }),
+      phpOld(), jq('1.12.4', { newer_branch: '3.7', cves: [{ id: 'CVE-2015-9251', severity: 'medium', summary: 'XSS on cross-domain ajax', kev: false }] }),
+    ] },
+    { host: 'blog.example.com', at: at(1), notes: [], changes: [], techs: [
+      cf(), tech('nginx', 'Web server', '1.25.3', 90, [proof('response header', 'server: nginx/1.25.3', 'nginx/1.25.3', 90)]),
+      tech('PHP', 'Language', null, 70, [proof('cookie name', 'Set-Cookie: PHPSESSID=…', 'PHPSESSID', 70)], { inferred: true }),
+      tech('WordPress', 'CMS', '6.4.2', 99, [proof('html', 'page body', '<meta name="generator" content="WordPress 6.4.2', 97)]), jq('3.6.0', { newer_branch: '3.7' }), hotjar(),
+    ] },
+  ];
+  const changes: StackView['changes'] = [
+    { host: 'app.example.com', at: at(0), kind: 'appeared', name: 'Hotjar', category: 'Third party', from: null, to: null, detail: 'new third-party script; confirm someone added it on purpose' },
+    { host: 'example.com', at: at(0), kind: 'version', name: 'nginx', category: 'Web server', from: '1.25.2', to: '1.25.3', detail: '1.25.2 → 1.25.3' },
+    { host: 'blog.example.com', at: at(1), kind: 'hidden', name: 'PHP', category: 'Language', from: '8.2.12', to: null, detail: 'no longer announces its version; still detected from other signals' },
+    { host: 'staging.example.com', at: at(5), kind: 'downgrade', name: 'jQuery', category: 'Front end', from: '3.6.0', to: '1.12.4', detail: 'an older version than before: a stale deploy or a rollback' },
+    { host: 'example.com', at: at(5), kind: 'removed', name: 'Universal Analytics', category: 'Third party', from: null, to: null, detail: 'no longer detected' },
+  ];
+  return { sites, changes };
 }

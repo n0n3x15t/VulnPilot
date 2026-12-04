@@ -38,6 +38,7 @@ pub mod report;
 pub mod registry;
 pub mod render;
 pub mod sbom;
+pub mod stack;
 pub mod scanner;
 pub mod scopeproxy;
 pub mod schedule;

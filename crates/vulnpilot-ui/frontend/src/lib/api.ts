@@ -6,8 +6,7 @@ import type {
   AddTargetResult, TorSettings, TorStatus, DiffView, FindingDetail, ReconReport, ReconTool, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
   ScanDone, ScanEvent, ScanOptions, ScopeState, TargetRow,
   TrafficEntry, TrafficEntrySummary, TrafficSaved, TrafficSettings as TrafficSettingsT, TrafficStatus,
-  ToolInfo, ToolOutcome, LocalToolInfo, IntelReport, IntelSource,
-} from './types';
+  ToolInfo, ToolOutcome, LocalToolInfo, IntelReport, IntelSource, StackView } from './types';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -56,6 +55,8 @@ export const api = {
   toolsRunLocal: (tool: string, folder: string): Promise<ToolOutcome> => (inTauri ? invoke('tools_run_local', { tool, folder }) : new Promise((res, rej) => setTimeout(() => { try { res(mock.toolsRunLocal(tool, folder)); } catch (e) { rej(e instanceof Error ? e.message : String(e)); } }, 700))),
   openArtifact: (path: string): Promise<void> => (inTauri ? invoke('open_artifact', { path }) : later(undefined, 10)),
   intelRun: (host: string, sources: IntelSource[]): Promise<IntelReport> => (inTauri ? invoke('intel_run', { host, sources }) : later(mock.mockIntel(host, sources), 900)),
+  stackLatest: (): Promise<StackView> => (inTauri ? invoke('stack_latest') : later(mock.mockStack(), 60)),
+  stackSbomExport: (): Promise<string> => (inTauri ? invoke('stack_sbom_export') : later('Stack SBOM written to ~/.config/vulnpilot/reports/websites.stack.cdx.json (31 components)', 300)),
   sbomExport: (folder: string): Promise<string> => (inTauri ? invoke('sbom_export', { folder }) : later(`SBOM written to ~/.config/vulnpilot/reports/${folder.split('/').filter(Boolean).pop() ?? 'project'}.cdx.json (130 components)`, 300)),
   scanRunning: (): Promise<boolean> => (inTauri ? invoke('scan_running') : later(cancelMock !== null, 10)),
 

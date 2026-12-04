@@ -348,6 +348,7 @@ proof, rate limit, stop flag, audit log, Tor mode). Thirteen tools:
 | `takeover` | a dangling CNAME pointing at an unclaimed provider resource (S3, GitHub Pages, Heroku, Azure, …) | DNS + the home page (reused) |
 | `js` | old front-end libraries, secrets leaked in client-side scripts (redacted in evidence), API endpoints referenced | the in-scope scripts only |
 | `cors` | origin validation: an arbitrary origin, `null`, look-alike domains (host as prefix or suffix) and the plain-`http` origin of an https site, each sent to `/` and `/api`; reads `Access-Control-Allow-*` only and flags what is accepted together with credentials | 5 GETs per path |
+| `stack` | technologies in use (see [Stack](#technology-stack-stack)) | none: reuses the home response and the host's own DNS |
 | `favicon` | the site's icon and its Shodan-style MurmurHash3, with a ready-to-paste `http.favicon.hash:` search for finding the same site or product elsewhere | the icon (a same-host one only; a CDN-hosted icon is never fetched) |
 
 The `page` tool also runs a **third-party script watch**: it remembers the scripts each page loaded last time
@@ -364,6 +365,36 @@ target has control characters stripped.
 Left out of `recon` on purpose, because each would reach names or ports the scope file does not list, or an out-of-scope
 service: subdomain brute-forcing, certificate-transparency and web-archive lookups, and domain-registration (RDAP)
 expiry. The last two have their own opt-in commands (`intel`, `rdap`, below); subdomain discovery is `subfinder`.
+
+## Technology stack (`stack`)
+
+What a site runs, with the proof for each detection. **Passive and free:** it reads only the home response recon already
+fetched (headers, cookie *names*, page body, script and stylesheet URLs) plus the host's own DNS (NS, MX, TXT, CNAME).
+It sends no request of its own, never crawls, and never contacts a third party it finds, so it works over Tor.
+
+```bash
+vulnpilot-cli stack app.example.com          # detect one in-scope site
+vulnpilot-cli stack --all                    # every site in the scope file
+vulnpilot-cli stack --show --json            # last stored result, no network
+vulnpilot-cli stack --all --sbom web.cdx.json   # + CycloneDX file of the detected web components
+```
+
+- **Proof per detection**: the exact header, cookie name, asset URL or snippet that matched, plus a confidence score;
+  independent signals reinforce each other. A technology implied only by indirect signals (a session-cookie name, a
+  server banner suffix) is marked **inferred**.
+- **Versions meet risk**: each version is checked against an end-of-life table (an end-of-life version raises a
+  `stack-eol` finding) and against the local CVE/KEV data. Absence of a CVE record never means "safe".
+- **Changes**: each run is compared with the previous run of the same site: appeared, removed, version changed,
+  **downgrade** (a stale deploy or rollback) and **hidden** (a banner that disappeared while the technology is still
+  detected from other signals). Results live in `stack.json` in the config directory.
+- **Custom rules**: `stack-rules.yaml` in the config directory uses the same format as the bundled
+  `crates/vulnpilot-core/data/stack-rules.yaml` (`in: header|cookie|html|asset|dns-ns|dns-mx|dns-txt|dns-cname`, a regex
+  whose first capture group is the version, optional `eol:` and `latest:`). A rule with the same name replaces the bundled
+  one; a broken rule is skipped with a note, never fatal.
+
+The desktop app's **Stack** screen shows the technologies of one site (proof, lifecycle and CVEs docked below the
+table), an all-sites matrix of technology by site, and the change log. The **site picker** at the top of Findings,
+Stack, Recon and Tools is one shared scope: choose a site once and every one of those screens follows it.
 
 ## External tools (`tools`)
 

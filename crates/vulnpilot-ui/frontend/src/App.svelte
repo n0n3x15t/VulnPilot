@@ -11,6 +11,7 @@
   import Targets from './screens/Targets.svelte';
   import Scan from './screens/Scan.svelte';
   import Findings from './screens/Findings.svelte';
+  import Stack from './screens/Stack.svelte';
   import Packages from './screens/Packages.svelte';
   import Kev from './screens/Kev.svelte';
   import History from './screens/History.svelte';
@@ -72,6 +73,7 @@
     {:else if app.tab === 'targets'}<Targets />
     {:else if app.tab === 'scan'}<Scan />
     {:else if app.tab === 'findings'}<Findings />
+    {:else if app.tab === 'stack'}<Stack />
     {:else if app.tab === 'packages'}<Packages />
     {:else if app.tab === 'kev'}<Kev />
     {:else if app.tab === 'history'}<History />

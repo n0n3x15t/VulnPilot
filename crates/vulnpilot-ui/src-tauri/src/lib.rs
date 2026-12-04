@@ -219,7 +219,7 @@ async fn run_recon(host: String, tools: Vec<String>) -> Res<vulnpilot_core::reco
     } else {
         tools.iter().map(|t| Tool::parse(t).ok_or_else(|| format!("unknown recon tool `{t}`"))).collect::<Result<_, _>>()?
     };
-    pipeline::run_recon(pipeline::ReconRequest {
+    let mut report = pipeline::run_recon(pipeline::ReconRequest {
         scope: scope()?,
         host,
         tools,
@@ -231,7 +231,42 @@ async fn run_recon(host: String, tools: Vec<String>) -> Res<vulnpilot_core::reco
         resolver: None,
     })
     .await
-    .map_err(e)
+    .map_err(e)?;
+    pipeline::finish_recon(&mut report, &paths::config_dir(), &paths::db_path());
+    Ok(report)
+}
+
+// ---- Stack (technology detection): stored results, read-only -----------------------------------------------
+
+#[derive(serde::Serialize)]
+struct StackView {
+    sites: Vec<vulnpilot_core::stack::StackReport>,
+    changes: Vec<vulnpilot_core::stack::ChangeRecord>,
+}
+
+/// The last stored stack of every site plus the change log (newest first). Reads a local file only.
+#[tauri::command]
+fn stack_latest() -> StackView {
+    let st = vulnpilot_core::stack::StackStore::load(&paths::config_dir().join("stack.json"));
+    let mut changes = st.changes;
+    changes.reverse();
+    StackView { sites: st.latest.into_values().collect(), changes }
+}
+
+/// Write a CycloneDX BOM of the detected web components of every stored site into the reports folder.
+#[tauri::command]
+fn stack_sbom_export() -> Res<String> {
+    let st = vulnpilot_core::stack::StackStore::load(&paths::config_dir().join("stack.json"));
+    let sites: Vec<_> = st.latest.into_values().collect();
+    if sites.is_empty() {
+        return Err("no stack results yet: run Detect first".into());
+    }
+    let bom = vulnpilot_core::sbom::build_sites(&sites, time::OffsetDateTime::now_utc());
+    let dir = paths::reports_dir();
+    std::fs::create_dir_all(&dir).map_err(e)?;
+    let file = dir.join("websites.stack.cdx.json");
+    std::fs::write(&file, serde_json::to_string_pretty(&bom).map_err(e)?).map_err(e)?;
+    Ok(format!("Stack SBOM written to {} ({} components)", file.display(), bom["components"].as_array().map(Vec::len).unwrap_or(0)))
 }
 
 // ---- External tools (nmap, httpx, dalfox, sqlmap, …) under the usual gates --------------------------------
@@ -491,6 +526,8 @@ pub fn run() {
             open_artifact,
             intel_run,
             sbom_export,
+            stack_latest,
+            stack_sbom_export,
             get_ownership_info,
             tor_status,
             traffic_status,

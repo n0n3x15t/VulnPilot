@@ -140,3 +140,18 @@ async fn cors_probe_flags_a_server_that_trusts_look_alike_origins_and_favicon_re
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(!text.contains(" POST ") && !text.contains(" PUT ") && !text.contains(" DELETE "), "read-only:\n{text}");
 }
+
+#[tokio::test]
+async fn stack_detection_reads_the_home_response_and_sends_no_extra_request() {
+    let srv = spawn(Mode::Weak).await;
+    let scope = Scope::from_yaml_str(&format!("rate_limit_per_sec: 300\nrequire_ownership_proof: false\nhosts:\n  - host: {}\n    scheme: http\n", srv.host())).unwrap();
+    let log = log_path();
+    let r = run_recon(req(scope, &srv.host(), vec![Tool::Stack], &log)).await.unwrap();
+    let st = r.stack.expect("stack report");
+    assert_eq!(st.host, srv.host());
+    assert!(!st.techs.is_empty(), "the weak test target announces its software: {st:?}");
+    assert!(st.techs.iter().all(|t| !t.evidence.is_empty()), "every detection carries its proof");
+    // the only request recon sent is the home-page walk; stack itself added none (DNS goes through the fake resolver)
+    let sent = std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.contains("GET")).count();
+    assert_eq!(sent, 1, "stack must reuse the home response");
+}

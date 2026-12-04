@@ -276,3 +276,23 @@ td.ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dcol .line{padding:4px 0}
 .dcol .line .id{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dcol .line .at{flex:none;max-width:40%}
+
+/* Shared site scope bar and the Stack screen */
+.scopebar{gap:6px}
+.scopebar .lbl{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute);margin-right:2px}
+.scopebar .chip{max-width:260px}
+.scopebar .chip b{font-variant-numeric:tabular-nums}
+.conf{display:inline-flex;align-items:center;gap:7px}
+.conf i{display:inline-block;width:46px;height:5px;border-radius:3px;background:var(--line);position:relative;overflow:hidden}
+.conf i::after{content:"";position:absolute;inset:0 auto 0 0;width:var(--w);background:var(--c,var(--good));border-radius:3px}
+tr.grp td{background:var(--bg2);color:var(--mute);font-size:10px;letter-spacing:.1em;text-transform:uppercase}
+.cell{display:inline-block;min-width:78px;padding:2px 8px;border-radius:5px;border:1px solid var(--line);font-variant-numeric:tabular-nums;text-align:center}
+.cell.ok{color:var(--good);border-color:color-mix(in srgb,var(--good) 30%,transparent);background:color-mix(in srgb,var(--good) 9%,transparent)}
+.cell.old{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 30%,transparent);background:color-mix(in srgb,var(--warn) 9%,transparent)}
+.cell.bad{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 30%,transparent);background:color-mix(in srgb,var(--bad) 9%,transparent)}
+.cell.kev{color:#fff;background:var(--bad);border-color:var(--bad);font-weight:700}
+.cell.none{color:var(--mute);border-style:dashed}
+.ev{border:1px solid var(--line);border-radius:7px;background:var(--bg2);padding:6px 9px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.ev .src{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--info,var(--acc))}
+.ev code{overflow-wrap:anywhere}
+.ev mark{background:var(--acc-soft);color:var(--acc-text);border-radius:3px;padding:0 2px}

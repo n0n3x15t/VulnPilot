@@ -7,6 +7,7 @@
   import { nextSorting, noFilter, viewRows, type FindingFilter } from '../lib/table';
   import type { FindingDetail, FindingRow, PackagesView, Sev as SevT, TargetRow } from '../lib/types';
   import Sev from '../components/Sev.svelte';
+  import ScopeBar from '../components/ScopeBar.svelte';
 
   let all = $state<FindingRow[]>([]);
   let targets = $state<TargetRow[]>([]);
@@ -99,13 +100,10 @@
     </div>
   </div>
 
+  <ScopeBar projects />
+
   <!-- Filters: everything that narrows the list lives in one bar, so the table can use the full width. -->
   <div class="fbar" role="group" aria-label="Filters">
-    <select class="field sitepick" value={app.site} onchange={(e) => pickSite((e.currentTarget as HTMLSelectElement).value)} aria-label="Site">
-      <option value="all">all sites · {all.length}</option>
-      {#each sites as s (s.id)}<option value={s.id}>{s.name} · {s.open}</option>{/each}
-    </select>
-    <span class="sep"></span>
     {#each SEVS as s (s)}
       {#if count(s)}<button class="chip sevchip {SEV_CLS[s]}" class:on={filter.severities.includes(s)} aria-pressed={filter.severities.includes(s)} onclick={() => toggleSev(s)}>{s}<b>{count(s)}</b></button>{/if}
     {/each}

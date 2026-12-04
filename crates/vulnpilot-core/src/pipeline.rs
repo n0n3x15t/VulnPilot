@@ -375,6 +375,24 @@ pub async fn run_recon(req: ReconRequest) -> Result<crate::recon::ReconReport> {
     Ok(report)
 }
 
+/// After a recon that included the stack tool: attach CVEs from local threat data, compare with the previous
+/// run, and store the result so the Stack screen and `stack show` can read it. Failure to save is noted, not fatal.
+pub fn finish_recon(report: &mut crate::recon::ReconReport, config_dir: &std::path::Path, db_path: &std::path::Path) {
+    let Some(st) = report.stack.as_mut() else { return };
+    let mut threat = ThreatData::default().with_seed();
+    if let Ok(store) = Store::open(db_path) {
+        if let Ok(t) = store.threat_data() {
+            threat = threat.merge(t);
+        }
+    }
+    if let Ok(t) = ThreatData::load(&config_dir.join("threat-data.json")) {
+        threat = threat.merge(t);
+    }
+    if let Err(e) = crate::stack::finish(st, config_dir, &threat) {
+        st.notes.push(format!("could not save the stack history: {e}"));
+    }
+}
+
 // ---- external tools (nmap, sqlmap, dalfox, …): the ownership gate is the hard requirement -----------------
 
 pub struct ToolRequest {

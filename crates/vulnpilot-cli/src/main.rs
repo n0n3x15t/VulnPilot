@@ -242,12 +242,31 @@ enum Command {
     /// robots/sitemap/security.txt, advertised methods. Same scope, ownership, rate limit and audit log as a scan.
     Recon {
         host: String,
-        /// Comma-separated subset of: dns,http,tls,headers,page,files,methods,email,apispec,takeover,js,cors,favicon (default: all).
+        /// Comma-separated subset of: dns,http,tls,headers,page,files,methods,email,apispec,takeover,js,cors,favicon,stack (default: all).
         #[arg(long, value_delimiter = ',')]
         tools: Vec<String>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+    },
+    /// Detect the technology stack of in-scope sites (servers, languages, CMS, libraries, edge, email), with the
+    /// proof for each detection, end-of-life and CVE status, and what changed since the last run. Reads only the
+    /// home response and the host's own DNS: no extra requests. Custom rules: <config dir>/stack-rules.yaml.
+    Stack {
+        /// A host from the scope file (omit with --all or --show)
+        host: Option<String>,
+        /// Detect every host in the scope file
+        #[arg(long)]
+        all: bool,
+        /// Do not touch the network: print the last stored result for every site
+        #[arg(long)]
+        show: bool,
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
+        /// Also write a CycloneDX SBOM of the detected web components to this file
+        #[arg(long)]
+        sbom: Option<PathBuf>,
     },
     /// List past scans, with what changed in each
     History {
@@ -410,6 +429,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Intel { host, sources, json } => intel_cmd(Scope::load(&cli.scope)?, host, sources, json).await,
         Command::Sbom { path, out, no_vulns } => sbom_cmd(&db_path, path, out, no_vulns),
         Command::Tools { action } => tools_cmd(Scope::load(&cli.scope)?, action).await,
+        Command::Stack { host, all, show, json, sbom } => stack_cmd(Scope::load(&cli.scope)?, &db_path, host, all, show, json, sbom).await,
         Command::Recon { host, tools, json } => recon_cmd(Scope::load(&cli.scope)?, host, tools, json).await,
         Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates } => {
             let scope = Scope::load(&cli.scope)?;
@@ -710,7 +730,7 @@ async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -
     let tools: Vec<Tool> = if tools.is_empty() {
         Tool::ALL.to_vec()
     } else {
-        tools.iter().map(|t| Tool::parse(t).with_context(|| format!("unknown recon tool `{t}` (use dns, http, tls, headers, page, files, methods, email, apispec, takeover, js, cors, favicon)"))).collect::<Result<_>>()?
+        tools.iter().map(|t| Tool::parse(t).with_context(|| format!("unknown recon tool `{t}` (use dns, http, tls, headers, page, files, methods, email, apispec, takeover, js, cors, favicon, stack)"))).collect::<Result<_>>()?
     };
     let stop = new_stop_flag();
     {
@@ -737,6 +757,62 @@ async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print!("{}", vulnpilot_core::recon::to_text(&report));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn stack_cmd(scope: Scope, db: &Path, host: Option<String>, all: bool, show: bool, json: bool, sbom: Option<PathBuf>) -> Result<ExitCode> {
+    let store_path = paths::config_dir().join("stack.json");
+    let mut reports: Vec<vulnpilot_core::stack::StackReport> = Vec::new();
+    if show {
+        reports = vulnpilot_core::stack::StackStore::load(&store_path).latest.into_values().collect();
+        if let Some(h) = &host {
+            reports.retain(|r| &r.host == h);
+        }
+    } else {
+        let hosts: Vec<String> = match (&host, all) {
+            (Some(h), _) => vec![h.clone()],
+            (None, true) => scope.hosts.iter().map(|h| h.host.clone()).collect(),
+            (None, false) => bail!("choose a host, or --all, or --show"),
+        };
+        let stop = new_stop_flag();
+        for h in hosts {
+            let r = vulnpilot_core::pipeline::run_recon(vulnpilot_core::pipeline::ReconRequest {
+                scope: scope.clone(),
+                host: h.clone(),
+                tools: vec![vulnpilot_core::recon::Tool::Stack],
+                audit_log: paths::audit_log_path(),
+                token_path: token_path(),
+                system_proxy: false,
+                stop: stop.clone(),
+                script_baseline: None,
+                resolver: None,
+            })
+            .await;
+            match r {
+                Ok(mut rep) => {
+                    vulnpilot_core::pipeline::finish_recon(&mut rep, &paths::config_dir(), db);
+                    if let Some(st) = rep.stack {
+                        reports.push(st);
+                    }
+                }
+                Err(e) => eprintln!("{h}: {e:#}"),
+            }
+        }
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&reports)?);
+    } else if reports.is_empty() {
+        println!("nothing detected or stored yet. Run: vulnpilot-cli stack --all");
+    } else {
+        for r in &reports {
+            println!("{}", vulnpilot_core::stack::to_text(r));
+        }
+    }
+    if let Some(out) = sbom {
+        let bom = vulnpilot_core::sbom::build_sites(&reports, time::OffsetDateTime::now_utc());
+        std::fs::write(&out, serde_json::to_string_pretty(&bom)?).with_context(|| format!("writing {}", out.display()))?;
+        eprintln!("wrote {} ({} components)", out.display(), bom["components"].as_array().map(Vec::len).unwrap_or(0));
     }
     Ok(ExitCode::SUCCESS)
 }

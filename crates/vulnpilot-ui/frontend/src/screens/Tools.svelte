@@ -3,6 +3,7 @@
   import { app } from '../lib/app.svelte';
   import type { LocalToolInfo, TargetRow, ToolInfo, ToolOutcome } from '../lib/types';
   import Sev from '../components/Sev.svelte';
+  import ScopeBar from '../components/ScopeBar.svelte';
 
   let targets = $state<TargetRow[]>([]);
   let tools = $state<ToolInfo[]>([]);
@@ -78,14 +79,12 @@
 <div class="fill">
   <div class="top">
     <h1>tools<span class="dim">· {installed}/{tools.length} installed</span></h1>
-    <select class="field" style="max-width:260px" value={host ?? ''} onchange={(e) => (app.reconSite = (e.currentTarget as HTMLSelectElement).value)} aria-label="Target website">
-      {#each targets as t (t.host)}<option value={t.host}>{t.host} · {t.active_ok ? 'active ok' : 'passive only'}</option>{/each}
-    </select>
     <div class="right">
       <label class="chip" class:on={active} title="Active tools send port scans or injection probes. The host must also have active_ok set."><input type="checkbox" bind:checked={active} style="margin:0" /> active mode</label>
       <button class="btn primary" onclick={runSelected} disabled={!!busy || !host || !anyPicked}>{busy ? `running ${busy}…` : '▶ run selected'}</button>
     </div>
   </div>
+  <ScopeBar allowAll={false} />
   <div class="t-mute" style="padding:7px 18px;border-bottom:1px solid var(--line);font-size:11.5px">
     Runs only after ownership is proven, only against in-scope hosts, rate-limited and audit-logged. Active tools also need <b>active mode</b> and <span class="t-acc">active_ok</span> on the host.
     {#if app.tor?.enabled}<span class="t-warn"> Tor is on: external tools are disabled until you turn it off.</span>{/if}

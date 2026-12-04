@@ -93,7 +93,7 @@ export interface ScanResultView {
 }
 export type ScanDone = { ok: ScanResultView } | { error: string };
 
-export type ReconTool = 'dns' | 'http' | 'tls' | 'headers' | 'page' | 'files' | 'methods' | 'email' | 'apispec' | 'takeover' | 'js' | 'cors' | 'favicon';
+export type ReconTool = 'dns' | 'http' | 'tls' | 'headers' | 'page' | 'files' | 'methods' | 'email' | 'apispec' | 'takeover' | 'js' | 'cors' | 'favicon' | 'stack';
 export interface DnsRecon { addresses: string[]; cname: string[]; ns: string[]; mx: string[]; txt: string[]; caa: string[]; soa: string[]; spf: string | null; dmarc: string | null; mta_sts: string | null; tls_rpt: string | null; bimi: string | null; errors: string[] }
 export interface Hop { url: string; status: number; location: string | null; note: string | null }
 export interface HttpRecon {
@@ -118,7 +118,7 @@ export type ScriptChange = { kind: 'added'; src: string; third_party: boolean; i
 export interface CorsRow { path: string; kind: string; origin: string; acao: string | null; credentials: boolean; verdict: 'reflected' | 'wildcard' | 'not allowed' }
 export interface CorsRecon { rows: CorsRow[]; errors: string[] }
 export interface FaviconInfo { url: string; found: boolean; status: number | null; bytes: number; content_type: string | null; mmh3: number | null; sha256: string | null; shodan_query: string | null; note: string | null }
-export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; tls: TlsRecon | null; headers: HeadersRecon | null; page: PageRecon | null; files: FileRecon[]; methods: MethodsRecon | null; email: EmailRecon | null; api_spec: ApiSpecHit[]; takeover: TakeoverResult | null; js: JsRecon | null; cors: CorsRecon | null; favicon: FaviconInfo | null; findings: ReconFinding[]; script_changes: ScriptChange[]; stopped: boolean }
+export interface ReconReport { host: string; tools: ReconTool[]; dns: DnsRecon | null; http: HttpRecon | null; tls: TlsRecon | null; headers: HeadersRecon | null; page: PageRecon | null; files: FileRecon[]; methods: MethodsRecon | null; email: EmailRecon | null; api_spec: ApiSpecHit[]; takeover: TakeoverResult | null; js: JsRecon | null; cors: CorsRecon | null; favicon: FaviconInfo | null; stack: StackReport | null; findings: ReconFinding[]; script_changes: ScriptChange[]; stopped: boolean }
 
 // External security tools (nmap, httpx, dalfox, sqlmap, …)
 export interface ToolInfo { id: string; summary: string; intensity: 'passive' | 'active'; installed: boolean; via_scan: boolean }
@@ -148,3 +148,12 @@ export interface TrafficSettings { port: number; retention_days: number; keep_bo
 export interface TrafficCaStatus { exists: boolean; common_name: string | null; fingerprint: string | null; created: string | null; names: string[]; missing_names: string[]; trusted: boolean | null; path: string }
 export interface TrafficStatus { running: boolean; address: string | null; ca: TrafficCaStatus; counters: TrafficCounters; settings: TrafficSettings; platform_can_trust: boolean }
 export interface TrafficSaved { scan_id: number | null; sites: number; new: number; resolved: number; open: number }
+
+// Stack (technology detection)
+export interface StackProof { source: string; detail: string; matched: string; confidence: number }
+export interface StackCve { id: string; severity: Sev; summary: string; kev: boolean }
+export interface StackTech { name: string; category: string; version: string | null; confidence: number; inferred: boolean; third_party: boolean; evidence: StackProof[]; eol: string | null; newer_branch: string | null; cves: StackCve[] }
+export interface StackChange { kind: 'appeared' | 'removed' | 'version' | 'downgrade' | 'hidden'; name: string; category: string; from: string | null; to: string | null; detail: string }
+export interface StackReport { host: string; at: string; techs: StackTech[]; changes: StackChange[]; notes: string[] }
+export interface StackChangeRecord extends StackChange { host: string; at: string }
+export interface StackView { sites: StackReport[]; changes: StackChangeRecord[] }

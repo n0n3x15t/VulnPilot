@@ -45,10 +45,12 @@ pub enum Tool {
     Cors,
     /// Favicon MurmurHash3 (Shodan style) for finding the same site or product elsewhere.
     Favicon,
+    /// Technology stack detection from the home response and the host's own DNS records (no extra request).
+    Stack,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 13] = [Tool::Dns, Tool::Http, Tool::Tls, Tool::Headers, Tool::Page, Tool::Files, Tool::Methods, Tool::Email, Tool::ApiSpec, Tool::Takeover, Tool::Js, Tool::Cors, Tool::Favicon];
+    pub const ALL: [Tool; 14] = [Tool::Dns, Tool::Http, Tool::Tls, Tool::Headers, Tool::Page, Tool::Files, Tool::Methods, Tool::Email, Tool::ApiSpec, Tool::Takeover, Tool::Js, Tool::Cors, Tool::Favicon, Tool::Stack];
     pub fn parse(s: &str) -> Option<Tool> {
         match s.to_ascii_lowercase().as_str() {
             "dns" => Some(Tool::Dns),
@@ -64,6 +66,7 @@ impl Tool {
             "js" => Some(Tool::Js),
             "cors" => Some(Tool::Cors),
             "favicon" => Some(Tool::Favicon),
+            "stack" | "tech" => Some(Tool::Stack),
             _ => None,
         }
     }
@@ -155,6 +158,8 @@ pub struct ReconReport {
     pub cors: Option<crate::recon_intel::CorsRecon>,
     #[serde(default)]
     pub favicon: Option<crate::recon_intel::FaviconInfo>,
+    #[serde(default)]
+    pub stack: Option<crate::stack::StackReport>,
     /// Security issues these deeper tools found (the original recon tools report none).
     #[serde(default)]
     pub findings: Vec<crate::model::Finding>,
@@ -413,7 +418,7 @@ pub async fn methods(client: &ScopedClient, entry: &HostEntry) -> MethodsRecon {
 /// Run the chosen tools against one in-scope host. `dns` is `None` when no resolver is available.
 pub async fn run(client: &ScopedClient, dns_client: Option<&ScopedDns>, entry: &HostEntry, tools: &[Tool]) -> ReconReport {
     let want = |t: Tool| tools.contains(&t);
-    let mut rep = ReconReport { host: entry.host.clone(), tools: tools.to_vec(), dns: None, http: None, tls: None, headers: None, page: None, files: vec![], methods: None, email: None, api_spec: vec![], takeover: None, js: None, cors: None, favicon: None, findings: vec![], script_changes: vec![], stopped: false };
+    let mut rep = ReconReport { host: entry.host.clone(), tools: tools.to_vec(), dns: None, http: None, tls: None, headers: None, page: None, files: vec![], methods: None, email: None, api_spec: vec![], takeover: None, js: None, cors: None, favicon: None, stack: None, findings: vec![], script_changes: vec![], stopped: false };
     if want(Tool::Dns) {
         if let Some(d) = dns_client {
             rep.dns = Some(dns(d, entry.hostname()).await);
@@ -421,7 +426,7 @@ pub async fn run(client: &ScopedClient, dns_client: Option<&ScopedDns>, entry: &
     }
     // one walk to the home page serves http, tls, headers, page — and is reused by takeover and js.
     let mut home_text: Option<String> = None;
-    if (want(Tool::Http) || want(Tool::Tls) || want(Tool::Headers) || want(Tool::Page) || want(Tool::Takeover) || want(Tool::Js) || want(Tool::Favicon)) && !client.is_stopped() {
+    if (want(Tool::Http) || want(Tool::Tls) || want(Tool::Headers) || want(Tool::Page) || want(Tool::Takeover) || want(Tool::Js) || want(Tool::Favicon) || want(Tool::Stack)) && !client.is_stopped() {
         let (summary, home, cert) = fetch_home(client, entry).await;
         home_text = home.as_ref().map(|r| r.text());
         if want(Tool::Tls) {
@@ -441,6 +446,24 @@ pub async fn run(client: &ScopedClient, dns_client: Option<&ScopedDns>, entry: &
             rep.tls = Some(tls);
         }
         if let Some(resp) = &home {
+            if want(Tool::Stack) {
+                let mut sig = crate::stack::Signals::new(header_pairs(resp), cookie_names(&resp.header_all("set-cookie")), &resp.text());
+                if let Some(d) = dns_client {
+                    let h = entry.hostname();
+                    sig.ns = d.records(h, "NS", ID).await.unwrap_or_default();
+                    sig.mx = d.records(h, "MX", ID).await.unwrap_or_default();
+                    sig.cname = d.records(h, "CNAME", ID).await.unwrap_or_default();
+                    sig.txt = d.txt(h, ID).await.unwrap_or_default();
+                }
+                let (rules, notes) = crate::stack::load_rules(Some(&crate::paths::config_dir()));
+                let mut st = crate::stack::detect(&rules, &sig, &entry.host, time::OffsetDateTime::now_utc());
+                st.notes = notes;
+                if dns_client.is_none() {
+                    st.notes.push("DNS signals (email, DNS provider) were skipped: no resolver".into());
+                }
+                rep.findings.extend(st.findings.iter().cloned());
+                rep.stack = Some(st);
+            }
             if want(Tool::Headers) {
                 rep.headers = Some(crate::recon_extra::analyse_headers(&header_pairs(resp), resp.url.scheme() == "https"));
             }
@@ -698,6 +721,9 @@ pub fn to_text(r: &ReconReport) -> String {
             None => o.push_str(&format!("FAVICON\n  {}\n", f.note.as_deref().map(clean).unwrap_or_else(|| "none".into()))),
         }
     }
+    if let Some(st) = &r.stack {
+        o.push_str(&crate::stack::to_text(st));
+    }
     if !r.script_changes.is_empty() {
         o.push_str("SCRIPT WATCH (since last recon)\n");
         for c in &r.script_changes {
@@ -780,9 +806,9 @@ mod tests {
 
     #[test]
     fn report_json_keeps_the_field_names_the_front_end_expects() {
-        let r = ReconReport { host: "a".into(), tools: Tool::ALL.to_vec(), dns: Some(DnsRecon::default()), http: Some(HttpRecon::default()), tls: Some(Default::default()), headers: Some(Default::default()), page: Some(Default::default()), files: vec![FileRecon { path: "/x".into(), found: false, status: None, summary: vec![] }], methods: Some(MethodsRecon::default()), email: None, api_spec: vec![], takeover: None, js: None, cors: None, favicon: None, findings: vec![], script_changes: vec![], stopped: false };
+        let r = ReconReport { host: "a".into(), tools: Tool::ALL.to_vec(), dns: Some(DnsRecon::default()), http: Some(HttpRecon::default()), tls: Some(Default::default()), headers: Some(Default::default()), page: Some(Default::default()), files: vec![FileRecon { path: "/x".into(), found: false, status: None, summary: vec![] }], methods: Some(MethodsRecon::default()), email: None, api_spec: vec![], takeover: None, js: None, cors: None, favicon: None, stack: None, findings: vec![], script_changes: vec![], stopped: false };
         let v = serde_json::to_value(&r).unwrap();
-        assert_eq!(v["tools"], serde_json::json!(["dns", "http", "tls", "headers", "page", "files", "methods", "email", "api_spec", "takeover", "js", "cors", "favicon"]));
+        assert_eq!(v["tools"], serde_json::json!(["dns", "http", "tls", "headers", "page", "files", "methods", "email", "api_spec", "takeover", "js", "cors", "favicon", "stack"]));
         for k in ["tls", "headers", "page", "api_spec", "findings"] { assert!(v.get(k).is_some(), "{k}"); }
         for k in ["mta_sts", "tls_rpt", "bimi"] { assert!(v["dns"].get(k).is_some(), "dns.{k}"); }
         for k in ["edge", "cookie_flags"] { assert!(v["http"].get(k).is_some(), "http.{k}"); }
@@ -810,6 +836,7 @@ mod tests {
             js: None,
             cors: None,
             favicon: None,
+            stack: None,
             findings: vec![],
             script_changes: vec![],
             stopped: false,
