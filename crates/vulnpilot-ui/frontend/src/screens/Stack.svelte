@@ -2,7 +2,7 @@
   import { api } from '../lib/api';
   import { app } from '../lib/app.svelte';
   import { when } from '../lib/format';
-  import type { StackChangeRecord, StackReport, StackTech, StackView, TargetRow } from '../lib/types';
+  import type { StackBranch, StackChangeRecord, StackReport, StackTech, StackView, TargetRow } from '../lib/types';
   import Sev from '../components/Sev.svelte';
   import ScopeBar from '../components/ScopeBar.svelte';
 
@@ -12,7 +12,6 @@
   let view = $state<StackView>({ sites: [], changes: [] });
   let targets = $state<TargetRow[]>([]);
   let mode = $state<Mode>('tech');
-  let cat = $state<'all' | 'action' | 'third' | 'inferred'>('all');
   let drift = $state(true);
   let q = $state('');
   let sel = $state<string | null>(null);
@@ -27,22 +26,20 @@
   const needs = (t: StackTech) => !!t.eol || t.cves.length > 0 || !!t.newer_branch;
   const all: Row[] = $derived(sites.flatMap((s) => s.techs.map((t) => ({ host: s.host, t, key: `${s.host}|${t.name}` }))));
   const rows = $derived(all.filter((r) => {
-    if (cat === 'action' && !needs(r.t)) return false;
-    if (cat === 'third' && !r.t.third_party) return false;
-    if (cat === 'inferred' && !r.t.inferred) return false;
     const n = q.trim().toLowerCase();
     return !n || `${r.t.name} ${r.t.version ?? ''} ${r.t.category}`.toLowerCase().includes(n);
   }));
-  const groups = $derived.by(() => {
-    const by = new Map<string, Row[]>();
-    for (const r of rows) { const k = scoped ? r.t.category : r.host; if (!by.has(k)) by.set(k, []); by.get(k)!.push(r); }
-    return [...by.entries()].map(([head, rs]) => ({ head, rows: rs }));
-  });
+  // list buckets, worst first; keys stay stable so the selection survives a refresh
+  type Bucket = 'action' | 'outdated' | 'ok';
+  const bucketOf = (t: StackTech): Bucket => (t.eol || t.cves.length ? 'action' : t.newer_branch ? 'outdated' : 'ok');
+  const BUCKETS: [Bucket, string][] = [['action', 'Needs action'], ['outdated', 'Outdated'], ['ok', 'No known issues']];
+  const groups = $derived(BUCKETS.map(([id, head]) => ({ id, head, rows: rows.filter((r) => bucketOf(r.t) === id) })).filter((g) => g.rows.length));
+  const flat = $derived(groups.flatMap((g) => g.rows));
   $effect(() => {
-    if (rows.length && !rows.some((r) => r.key === sel)) sel = rows[0].key;
-    if (!rows.length) sel = null;
+    if (flat.length && !flat.some((r) => r.key === sel)) sel = flat[0].key;
+    if (!flat.length) sel = null;
   });
-  const cur = $derived(rows.find((r) => r.key === sel) ?? null);
+  const cur = $derived(flat.find((r) => r.key === sel) ?? null);
 
   const stats = $derived({
     total: all.length,
@@ -75,6 +72,42 @@
     return i < 0 ? [detail, '', ''] : [detail.slice(0, i), matched, detail.slice(i + matched.length)];
   }
 
+  const dotOf = (t: StackTech) => (t.cves.some((c) => c.kev) || t.eol || t.cves.length ? 'bad' : t.newer_branch ? 'old' : t.third_party ? 'n' : 'ok');
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const ms = (d: string) => new Date(`${d.slice(0, 10)}T00:00:00Z`).getTime();
+  const mon = (d: string | number) => { const x = new Date(typeof d === 'number' ? d : ms(d)); return `${MON[x.getUTCMonth()]} ${x.getUTCFullYear()}`; };
+  const NOW = Date.now();
+  const sayAge = (d: string) => {
+    const days = Math.round(Math.abs(NOW - ms(d)) / 86_400_000);
+    const y = Math.floor(days / 365), m = Math.floor((days % 365) / 30);
+    return y >= 1 ? `${y} year${y === 1 ? '' : 's'}${m ? ` ${m} mo` : ''}` : m >= 1 ? `${m} month${m === 1 ? '' : 's'}` : `${days} day${days === 1 ? '' : 's'}`;
+  };
+  // Support timeline geometry: released -> end of fixes -> today, on one scale. Percent positions, no libraries.
+  function line(t: StackTech) {
+    const l = t.lifecycle;
+    if (!l?.released) return null;
+    const a = ms(l.released), e = l.eol ? ms(l.eol) : null;
+    const end = Math.max(NOW, e ?? 0) * 1 + (Math.max(NOW, e ?? 0) - a) * 0.05;
+    const p = (x: number) => Math.min(100, Math.max(0, ((x - a) / (end - a)) * 100));
+    const pe = e == null ? null : p(e), pn = p(NOW);
+    return { a, e, pe, pn, ended: e != null && e <= NOW };
+  }
+  const anchor = (pct: number) => (pct > 82 ? 'translateX(-100%)' : pct < 10 ? 'none' : 'translateX(-50%)');
+  function rung(b: StackBranch): [string, string] {
+    if (b.eol && ms(b.eol) <= NOW) return [`end of life ${mon(b.eol)}`, 'bad'];
+    if (b.eol) return [`supported until ${mon(b.eol)}`, 'good'];
+    return [b.released ? `released ${mon(b.released)}` : '', b.latest ? 'good' : 'mute'];
+  }
+  function verdict(t: StackTech): { cls: string; text: string } {
+    const bits: string[] = [];
+    if (t.eol) bits.push(`End of life since ${mon(t.eol)} (${sayAge(t.eol)} ago): this branch gets no security fixes.`);
+    if (t.cves.length) bits.push(`${t.cves.length} known CVE${t.cves.length === 1 ? '' : 's'} apply to this version${t.cves.some((c) => c.kev) ? ', and at least one is being exploited' : ''}.`);
+    if (t.newer_branch) bits.push(`A newer branch exists (${t.newer_branch}).`);
+    if (bits.length) return { cls: t.eol || t.cves.length ? 't-bad' : 't-warn', text: bits.join(' ') };
+    const until = t.lifecycle?.eol;
+    return { cls: 't-good', text: until ? `Supported until ${mon(until)}. No known problem for this version.` : t.version ? 'No lifecycle problem known for this version.' : 'No version is announced, so there is nothing to check against a lifecycle.' };
+  }
+
   async function detect() {
     const hosts = scoped ? [scoped] : targets.map((t) => t.host);
     error = null;
@@ -91,7 +124,7 @@
 
 <div class="fill">
   <div class="top">
-    <h1>stack<span class="dim">· {scoped ?? 'all sites'} · {stats.total} technologies{seen ? ` · detected ${when(seen)}` : ''}</span></h1>
+    <h1>stack<span class="dim">· {scoped ?? 'all sites'} · {stats.total} technologies{stats.eol ? ` · ${stats.eol} end of life` : ''}{stats.cves ? ` · ${stats.cves} CVE` : ''}{seen ? ` · detected ${when(seen)}` : ''}</span></h1>
     <div class="right">
       <div class="seg" role="group" aria-label="View">
         <button class:on={mode === 'tech'} onclick={() => (mode = 'tech')}>technologies</button>
@@ -105,80 +138,94 @@
 
   <ScopeBar />
 
-  <div class="stats">
+  {#if mode !== 'tech'}<div class="stats">
     <div class="stat"><div class="k">technologies</div><div class="v">{stats.total}</div><div class="s">{new Set(all.map((r) => r.t.category)).size} categories</div></div>
     <div class="stat"><div class="k">known CVEs</div><div class="v" class:t-bad={stats.cves}>{stats.cves}</div><div class="s">for the detected versions</div></div>
     <div class="stat"><div class="k">end of life</div><div class="v" class:t-bad={stats.eol}>{stats.eol}</div><div class="s">no security fixes</div></div>
     <div class="stat"><div class="k">outdated</div><div class="v" class:t-warn={stats.old}>{stats.old}</div><div class="s">newer branch exists</div></div>
     <div class="stat"><div class="k">third parties</div><div class="v">{stats.third}</div><div class="s">scripts from other origins</div></div>
     <div class="stat"><div class="k">inferred</div><div class="v" class:t-info={stats.inferred}>{stats.inferred}</div><div class="s">implied, not announced</div></div>
-  </div>
+  </div>{/if}
   {#if error}<div class="empty err">✖ {error}</div>{/if}
 
   {#if mode === 'tech'}
-    <div class="fbar" role="group" aria-label="Filters">
-      {#each [['all', 'all'], ['action', 'needs action'], ['third', 'third party'], ['inferred', 'inferred']] as [id, label] (id)}
-        <button class="chip" class:on={cat === id} aria-pressed={cat === id} onclick={() => (cat = id as typeof cat)}>{label}</button>
-      {/each}
-      <span class="grow"></span>
-      <label class="field" style="width:220px"><input type="text" placeholder="filter by name or version" bind:value={q} aria-label="Filter technologies" /></label>
-      <span class="t-mute" style="font-size:13px">{rows.length}/{all.length}</span>
-    </div>
-    <div class="scroll tblzone">
-      <table class="tbl fixed">
-        <colgroup><col style="width:190px" /><col style="width:100px" /><col style="width:118px" /><col style="width:300px" /><col /><col style="width:150px" /></colgroup>
-        <thead><tr><th>technology</th><th>version</th><th>confidence</th><th>status</th><th>seen in</th><th>{scoped ? 'category' : 'site'}</th></tr></thead>
-        <tbody>
-          {#each groups as g (g.head)}
-            <tr class="grp"><td colspan="6">{g.head}<span class="n">{g.rows.length}</span></td></tr>
+    <div class="sk">
+      <nav class="sk-list" aria-label="Technologies">
+        <div class="sk-find"><label class="field"><input type="text" placeholder="filter by name or version" bind:value={q} aria-label="Filter technologies" /></label></div>
+        <div class="sk-scroll">
+          {#each groups as g (g.id)}
+            <div class="sk-grp"><span>{g.head}</span><b>{g.rows.length}</b></div>
             {#each g.rows as r (r.key)}
-              <tr data-key={r.key} class:sel={r.key === sel} onclick={() => (sel = r.key)}>
-                <td class="tn">{r.t.name}</td>
-                <td>{r.t.version ?? '–'}</td>
-                <td><span class="conf"><i style="--w:{r.t.confidence}%;--c:{confColor(r.t.confidence)}"></i>{r.t.confidence}%</span></td>
-                <td>
-                  {#if r.t.eol}<span class="tag bad">END OF LIFE</span>{/if}
-                  {#if r.t.cves.length}<span class="tag bad">{r.t.cves.length} CVE</span>{/if}
-                  {#if r.t.newer_branch}<span class="tag warn">NEWER {r.t.newer_branch}</span>{/if}
-                  {#if r.t.inferred}<span class="tag">INFERRED</span>{/if}
-                  {#if r.t.third_party}<span class="tag">3RD PARTY</span>{/if}
-                </td>
-                <td class="ell t-dim" title={r.t.evidence[0]?.detail}>{r.t.evidence[0]?.source ?? ''}{r.t.evidence.length > 1 ? ` · +${r.t.evidence.length - 1}` : ''}</td>
-                <td class="ell t-mute">{scoped ? r.t.category : r.host}</td>
-              </tr>
+              <button class="sk-li" class:on={r.key === sel} data-key={r.key} aria-pressed={r.key === sel} onclick={() => (sel = r.key)}>
+                <i class="dot {dotOf(r.t)}"></i>
+                <span class="nm">{r.t.name}{#if !scoped}<small>{r.host}</small>{/if}</span>
+                <span class="vr">{r.t.version ?? ''}</span>
+              </button>
             {/each}
           {/each}
-        </tbody>
-      </table>
-      {#if !rows.length}<div class="empty">{view.sites.length ? 'Nothing matches these filters.' : 'No stack yet. Press detect: it reads one home-page response and the site’s own DNS, nothing else.'}</div>{/if}
-    </div>
-    <div class="dock" aria-live="polite">
-      {#if !cur}<div class="empty">Select a technology to see the proof for it.</div>{:else}
-        {@const t = cur.t}
-        <div class="dcol">
-          <span class="lbl">detected</span>
-          <h3 style="margin:0">{t.name} {t.version ?? ''}</h3>
-          <div class="t-dim">{t.category} · {cur.host}</div>
-          <div class="t-dim">confidence {t.confidence}% · {t.evidence.length} signal{t.evidence.length === 1 ? '' : 's'}{t.inferred ? ' · inferred only' : ''}</div>
-          {#if t.eol}<div class="t-bad">End of life since {t.eol}: this branch gets no security fixes.</div>{/if}
-          {#if t.newer_branch}<div class="t-warn">A newer branch exists ({t.newer_branch}).</div>{/if}
-          {#if !t.eol && !t.newer_branch}<div class="t-mute">No lifecycle problem known for this version.</div>{/if}
+          {#if !flat.length}<div class="empty">{view.sites.length ? 'Nothing matches the filter.' : 'No stack yet. Press detect: it reads one home-page response and the site’s own DNS, nothing else.'}</div>{/if}
         </div>
-        <div class="dcol">
-          <span class="lbl">proof</span>
-          {#each t.evidence as p, i (i)}
-            {@const [a, m, z] = parts(p.detail, p.matched)}
-            <div class="ev"><span class="src">{p.source} · {p.confidence}%</span><code>{a}{#if m}<mark>{m}</mark>{/if}{z}</code></div>
-          {/each}
-        </div>
-        <div class="dcol">
-          <span class="lbl">known vulnerabilities</span>
-          {#each t.cves as c (c.id)}
-            <div class="line"><Sev sev={c.severity} /><span class="id">{c.id}</span>{#if c.kev}<span class="tag bad">KEV</span>{/if}<span class="at" title={c.summary}>{c.summary}</span></div>
-          {/each}
-          {#if !t.cves.length}<div class="t-good">✓ none in the local threat data for this version</div><div class="t-mute">Absence of a record is not proof it is safe. Sync the KEV feed for wider coverage.</div>{/if}
-        </div>
-      {/if}
+      </nav>
+
+      <section class="sk-detail" aria-live="polite">
+        {#if !cur}<div class="empty">Select a technology to see its lifecycle and proof.</div>{:else}
+          {@const t = cur.t}
+          {@const v = verdict(t)}
+          {@const tl = line(t)}
+          <header class="sk-head">
+            <h2>{t.name}</h2>
+            {#if t.version}<span class="sk-ver">{t.version}</span>{/if}
+            <span class="sk-meta">{t.category}{#if !scoped} · {cur.host}{/if} · confidence {t.confidence}%{t.inferred ? ' · inferred only' : ''}{t.third_party ? ' · third party' : ''}</span>
+          </header>
+          <p class="sk-verdict {v.cls}">{v.text}</p>
+
+          {#if tl}
+            <div class="sk-tl">
+              <span class="lbl">support timeline</span>
+              <div class="sk-track">
+                {#if tl.pe != null}
+                  <i class="ok" style="left:0;width:{Math.min(tl.pe, tl.pn)}%"></i>
+                  {#if tl.ended}<i class="no" style="left:{tl.pe}%;width:{Math.max(0, tl.pn - tl.pe)}%"></i>{:else}<i class="ok" style="left:{tl.pn}%;width:{Math.max(0, tl.pe - tl.pn)}%;opacity:.45"></i>{/if}
+                  <b class="mk" style="left:{tl.pe}%"><span class="below" style="transform:{anchor(tl.pe)}"><em>{tl.ended ? 'Fixes stopped' : 'Fixes end'}</em>{mon(t.lifecycle!.eol!)}</span></b>
+                {:else}
+                  <i class="ok" style="left:0;width:{tl.pn}%"></i>
+                {/if}
+                <b class="mk now" style="left:{tl.pn}%"><span class="above" style="transform:{anchor(tl.pn)}"><em>Today</em>{mon(NOW)}</span></b>
+              </div>
+              <div class="sk-ends"><span>Released {mon(t.lifecycle!.released!)}</span></div>
+            </div>
+          {:else if t.lifecycle?.eol}
+            <div class="sk-tl"><span class="lbl">support</span><div class="t-dim">Fixes {ms(t.lifecycle.eol) <= NOW ? 'stopped' : 'end'} {mon(t.lifecycle.eol)}.</div></div>
+          {/if}
+
+          {#if t.lifecycle && t.lifecycle.ladder.length > 1}
+            <div class="sk-ladder">
+              <span class="lbl">versions</span>
+              {#each t.lifecycle.ladder as b (b.branch)}
+                {@const [txt, cls] = rung(b)}
+                <div class="rung" class:you={b.you}><span class="b">{b.branch}</span><span class="who">{b.you ? 'your version' : b.latest ? 'newest known' : ''}</span><span class="t-{cls}">{txt}</span></div>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="sk-two">
+            <div>
+              <span class="lbl">proof</span>
+              {#each t.evidence as p, i (i)}
+                {@const [a, m, z] = parts(p.detail, p.matched)}
+                <div class="ev"><span class="src">{p.source} · {p.confidence}%</span><code>{a}{#if m}<mark>{m}</mark>{/if}{z}</code></div>
+              {/each}
+            </div>
+            <div>
+              <span class="lbl">known vulnerabilities</span>
+              {#each t.cves as c (c.id)}
+                <div class="line"><Sev sev={c.severity} /><span class="id">{c.id}</span>{#if c.kev}<span class="tag bad">KEV</span>{/if}<span class="at" title={c.summary}>{c.summary}</span></div>
+              {/each}
+              {#if !t.cves.length}<div class="t-good">✓ none in the local threat data for this version</div><div class="t-mute">Absence of a record is not proof it is safe. Sync the KEV feed for wider coverage.</div>{/if}
+            </div>
+          </div>
+        {/if}
+      </section>
     </div>
   {:else if mode === 'fleet'}
     <div class="fbar">

@@ -152,7 +152,9 @@ export interface TrafficSaved { scan_id: number | null; sites: number; new: numb
 // Stack (technology detection)
 export interface StackProof { source: string; detail: string; matched: string; confidence: number }
 export interface StackCve { id: string; severity: Sev; summary: string; kev: boolean }
-export interface StackTech { name: string; category: string; version: string | null; confidence: number; inferred: boolean; third_party: boolean; evidence: StackProof[]; eol: string | null; newer_branch: string | null; cves: StackCve[] }
+export interface StackBranch { branch: string; released: string | null; eol: string | null; you: boolean; latest: boolean }
+export interface StackLifecycle { branch: string; released: string | null; eol: string | null; ladder: StackBranch[] }
+export interface StackTech { name: string; category: string; version: string | null; confidence: number; inferred: boolean; third_party: boolean; evidence: StackProof[]; eol: string | null; newer_branch: string | null; cves: StackCve[]; lifecycle?: StackLifecycle | null }
 export interface StackChange { kind: 'appeared' | 'removed' | 'version' | 'downgrade' | 'hidden'; name: string; category: string; from: string | null; to: string | null; detail: string }
 export interface StackReport { host: string; at: string; techs: StackTech[]; changes: StackChange[]; notes: string[] }
 export interface StackChangeRecord extends StackChange { host: string; at: string }

@@ -42,6 +42,8 @@ struct RuleDef {
     eol: BTreeMap<String, String>,
     #[serde(default)]
     latest: Option<String>,
+    #[serde(default)]
+    released: BTreeMap<String, String>,
     signals: Vec<SigDef>,
 }
 
@@ -117,6 +119,7 @@ pub struct Rule {
     pub(crate) product: Option<String>,
     eol: BTreeMap<String, String>,
     latest: Option<String>,
+    released: BTreeMap<String, String>,
     sigs: Vec<Sig>,
 }
 
@@ -153,7 +156,7 @@ pub fn parse_rules(yaml: &str, origin: &str) -> (Vec<Rule>, Vec<String>) {
             notes.push(format!("{origin}: a rule has no name or no signals; skipped"));
             continue;
         }
-        rules.push(Rule { name: d.name, category: d.category, product: d.product, eol: d.eol, latest: d.latest, sigs });
+        rules.push(Rule { name: d.name, category: d.category, product: d.product, eol: d.eol, latest: d.latest, released: d.released, sigs });
     }
     (rules, notes)
 }
@@ -238,6 +241,27 @@ pub struct CveRef {
     pub kev: bool,
 }
 
+/// One branch of a product in the version ladder.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Branch {
+    pub branch: String,
+    pub released: Option<String>,
+    /// End-of-support date, past or future.
+    pub eol: Option<String>,
+    /// The branch the detected version belongs to.
+    pub you: bool,
+    /// Newest known branch.
+    pub latest: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Lifecycle {
+    pub branch: String,
+    pub released: Option<String>,
+    pub eol: Option<String>,
+    pub ladder: Vec<Branch>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Tech {
     pub name: String,
@@ -254,6 +278,9 @@ pub struct Tech {
     /// A newer branch exists than the one in use (`3.7` when running 3.4.1).
     pub newer_branch: Option<String>,
     pub cves: Vec<CveRef>,
+    /// Release and support dates for the branch in use and its neighbours, when the rule carries them.
+    #[serde(default)]
+    pub lifecycle: Option<Lifecycle>,
     #[serde(skip)]
     pub(crate) product: Option<String>,
 }
@@ -297,6 +324,26 @@ fn cycle_of(version: &str, table: &BTreeMap<String, String>) -> Option<String> {
         .filter(|k| v == k.as_str() || (v.starts_with(k.as_str()) && v[k.len()..].starts_with('.')))
         .max_by_key(|k| k.len())
         .cloned()
+}
+
+fn lifecycle_of(rule: &Rule, version: &str) -> Option<Lifecycle> {
+    if rule.eol.is_empty() && rule.released.is_empty() && rule.latest.is_none() {
+        return None;
+    }
+    let mine = cycle_of(version, &rule.eol)
+        .or_else(|| cycle_of(version, &rule.released))
+        .unwrap_or_else(|| branch(version).iter().map(u64::to_string).collect::<Vec<_>>().join("."));
+    let mut names: Vec<String> = rule.eol.keys().chain(rule.released.keys()).cloned().collect();
+    names.extend(rule.latest.clone());
+    names.push(mine.clone());
+    names.sort_by(|a, b| cmp_ver(&parse_version(a), &parse_version(b)));
+    names.dedup();
+    let newest = names.last().cloned();
+    let ladder = names
+        .into_iter()
+        .map(|b| Branch { released: rule.released.get(&b).cloned(), eol: rule.eol.get(&b).cloned(), you: b == mine, latest: Some(&b) == newest.as_ref(), branch: b })
+        .collect();
+    Some(Lifecycle { released: rule.released.get(&mine).cloned(), eol: rule.eol.get(&mine).cloned(), branch: mine, ladder })
 }
 
 fn is_past(date: &str, now: OffsetDateTime) -> bool {
@@ -376,9 +423,11 @@ pub fn detect(rules: &[Rule], sig: &Signals, host: &str, now: OffsetDateTime) ->
             eol: None,
             newer_branch: None,
             cves: vec![],
+            lifecycle: None,
             product: rule.product.clone(),
         };
         if let Some(v) = &version {
+            t.lifecycle = lifecycle_of(rule, v);
             if let Some(cycle) = cycle_of(v, &rule.eol) {
                 let date = &rule.eol[&cycle];
                 if is_past(date, now) {
@@ -608,6 +657,21 @@ mod tests {
         assert!(p.confidence > 92, "two signals must raise confidence, got {}", p.confidence);
         assert_eq!(p.eol.as_deref(), Some("2022-11-28"));
         assert!(r.findings.iter().any(|f| f.check_id == "stack-eol" && f.title.contains("PHP 7.4.3")));
+    }
+
+    #[test]
+    fn lifecycle_has_dates_and_a_ladder_with_your_branch_marked() {
+        let r = run(&Signals::new(hdr(&[("x-powered-by", "PHP/7.4.33")]), vec![], ""));
+        let l = find(&r, "PHP").unwrap().lifecycle.clone().expect("php carries lifecycle data");
+        assert_eq!((l.branch.as_str(), l.released.as_deref(), l.eol.as_deref()), ("7.4", Some("2019-11-28"), Some("2022-11-28")));
+        assert!(l.ladder.windows(2).all(|w| cmp_ver(&parse_version(&w[0].branch), &parse_version(&w[1].branch)).is_lt()), "ladder is oldest to newest");
+        assert_eq!(l.ladder.iter().filter(|b| b.you).count(), 1);
+        assert!(l.ladder.iter().find(|b| b.you).unwrap().branch == "7.4");
+        assert!(l.ladder.last().unwrap().latest);
+        // a supported branch keeps its future end date so the screen can say "until"
+        let r = run(&Signals::new(hdr(&[("x-powered-by", "PHP/8.3.1")]), vec![], ""));
+        assert_eq!(find(&r, "PHP").unwrap().lifecycle.as_ref().unwrap().eol.as_deref(), Some("2027-12-31"));
+        assert!(find(&r, "PHP").unwrap().eol.is_none());
     }
 
     #[test]

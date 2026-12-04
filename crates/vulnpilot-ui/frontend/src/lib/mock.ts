@@ -434,10 +434,20 @@ export function mockIntel(host: string, sources: IntelSource[]): IntelReport {
 const proof = (source: string, detail: string, matched: string, confidence: number) => ({ source, detail, matched, confidence });
 const tech = (name: string, category: string, version: string | null, confidence: number, evidence: StackTech['evidence'], over: Partial<StackTech> = {}): StackTech =>
   ({ name, category, version, confidence, inferred: false, third_party: category === 'Third party', evidence, eol: null, newer_branch: null, cves: [], ...over });
+const br = (branch: string, released: string | null, eol: string | null, you: string, latest: string) => ({ branch, released, eol, you: branch === you, latest: branch === latest });
+const life = (you: string, rows: [string, string | null, string | null][]): StackTech['lifecycle'] => {
+  const r = rows.find((x) => x[0] === you)!;
+  return { branch: you, released: r[1], eol: r[2], ladder: rows.map(([b, a, e]) => br(b, a, e, you, rows[rows.length - 1][0])) };
+};
+const PHP_ROWS: [string, string, string][] = [['7.2', '2017-11-30', '2020-11-30'], ['7.3', '2018-12-06', '2021-12-06'], ['7.4', '2019-11-28', '2022-11-28'], ['8.0', '2020-11-26', '2023-11-26'], ['8.1', '2021-11-25', '2025-12-31'], ['8.2', '2022-12-08', '2026-12-31'], ['8.3', '2023-11-23', '2027-12-31'], ['8.4', '2024-11-21', '2028-12-31']];
+const JQ_ROWS: [string, string, null][] = [['1.12', '2016-05-20', null], ['2.2', '2016-05-20', null], ['3.5', '2020-04-10', null], ['3.6', '2021-03-02', null], ['3.7', '2023-05-11', null]];
 const nginxOld = () => tech('nginx', 'Web server', '1.18.0', 90, [proof('response header', 'server: nginx/1.18.0 (Ubuntu)', 'nginx/1.18.0', 90)],
   { cves: [{ id: 'CVE-2021-23017', severity: 'high', summary: 'resolver off-by-one', kev: false }] });
-const phpOld = () => tech('PHP', 'Language', '7.4.3', 97, [proof('response header', 'x-powered-by: PHP/7.4.3', 'PHP/7.4.3', 92), proof('cookie name', 'Set-Cookie: PHPSESSID=…', 'PHPSESSID', 70)], { eol: '2022-11-28' });
-const jq = (v: string, over: Partial<StackTech> = {}) => tech('jQuery', 'Front end', v, 95, [proof('asset url', `/wp-includes/js/jquery/jquery-${v}.min.js`, `jquery-${v}.min.js`, 95)], over);
+const phpOld = () => tech('PHP', 'Language', '7.4.3', 97, [proof('response header', 'x-powered-by: PHP/7.4.3', 'PHP/7.4.3', 92), proof('cookie name', 'Set-Cookie: PHPSESSID=…', 'PHPSESSID', 70)], { eol: '2022-11-28', lifecycle: life('7.4', PHP_ROWS) });
+const jq = (v: string, over: Partial<StackTech> = {}) => {
+  const b = v.split('.').slice(0, 2).join('.');
+  return tech('jQuery', 'Front end', v, 95, [proof('asset url', `/wp-includes/js/jquery/jquery-${v}.min.js`, `jquery-${v}.min.js`, 95)], { lifecycle: JQ_ROWS.some((r) => r[0] === b) ? life(b, JQ_ROWS) : null, ...over });
+};
 const cf = () => tech('Cloudflare', 'Edge', null, 99, [proof('response header', 'cf-ray: 8f3a-FRA', 'cf-ray', 95), proof('dns NS', 'ns1.ns.cloudflare.com.', 'ns.cloudflare.com.', 70)]);
 const gws = () => tech('Google Workspace', 'Email', null, 98, [proof('dns MX', '1 aspmx.l.google.com.', 'aspmx.l.google.com.', 95)]);
 const hotjar = () => tech('Hotjar', 'Third party', null, 98, [proof('asset url', 'https://static.hotjar.com/c/hotjar-3412345.js?sv=6', '//static.hotjar.com/', 98)]);
@@ -451,7 +461,7 @@ export function mockStack(): StackView {
       tech('WordPress', 'CMS', '6.1.1', 99, [proof('html', 'page body', '<meta name="generator" content="WordPress 6.1.1', 97), proof('asset url', '/wp-includes/js/jquery/jquery.min.js', '/wp-includes/', 85)], { cves: [{ id: 'CVE-2023-2745', severity: 'medium', summary: 'path traversal', kev: false }] }),
       tech('WooCommerce', 'App', '7.2.0', 96, [proof('asset url', '/wp-content/plugins/woocommerce/assets/css/woocommerce.css?ver=7.2.0', '/wp-content/plugins/woocommerce/', 85)]),
       jq('3.4.1', { newer_branch: '3.7', cves: [{ id: 'CVE-2020-11022', severity: 'medium', summary: 'XSS in htmlPrefilter', kev: false }, { id: 'CVE-2020-11023', severity: 'medium', summary: 'XSS in option elements', kev: false }] }),
-      tech('Bootstrap', 'Front end', '4.3.1', 92, [proof('asset url', '/static/bootstrap-4.3.1.min.css', 'bootstrap-4.3.1.min.css', 92)], { eol: '2023-01-01', newer_branch: '5.3' }),
+      tech('Bootstrap', 'Front end', '4.3.1', 92, [proof('asset url', '/static/bootstrap-4.3.1.min.css', 'bootstrap-4.3.1.min.css', 92)], { eol: '2023-01-01', newer_branch: '5.3', lifecycle: life('4', [['2', '2012-01-31', '2013-08-19'], ['3', '2013-08-19', '2019-07-24'], ['4', '2018-01-18', '2023-01-01'], ['5', '2021-05-05', null]]) }),
       cf(), gws(), hotjar(),
       tech('Stripe.js', 'Third party', null, 98, [proof('asset url', 'https://js.stripe.com/v3/', '//js.stripe.com/', 98)]),
     ] },

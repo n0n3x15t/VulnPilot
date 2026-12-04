@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn site_bom_lists_detected_technologies_with_proof_and_cves() {
         use crate::stack::{CveRef, Proof, StackReport, Tech};
-        let t = Tech { name: "Apache httpd".into(), category: "Web server".into(), version: Some("2.4.49".into()), confidence: 90, inferred: false, third_party: false,
+        let t = Tech { name: "Apache httpd".into(), category: "Web server".into(), version: Some("2.4.49".into()), confidence: 90, inferred: false, third_party: false, lifecycle: None,
             evidence: vec![Proof { source: "response header".into(), detail: "Server: Apache/2.4.49".into(), matched: "Apache/2.4.49".into(), confidence: 90 }],
             eol: None, newer_branch: None, product: None, cves: vec![CveRef { id: "CVE-2021-41773".into(), severity: Severity::Critical, summary: "s".into(), kev: true }] };
         let r = StackReport { host: "a.example".into(), techs: vec![t], ..Default::default() };

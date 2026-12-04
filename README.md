@@ -389,11 +389,12 @@ vulnpilot-cli stack --all --sbom web.cdx.json   # + CycloneDX file of the detect
   detected from other signals). Results live in `stack.json` in the config directory.
 - **Custom rules**: `stack-rules.yaml` in the config directory uses the same format as the bundled
   `crates/vulnpilot-core/data/stack-rules.yaml` (`in: header|cookie|html|asset|dns-ns|dns-mx|dns-txt|dns-cname`, a regex
-  whose first capture group is the version, optional `eol:` and `latest:`). A rule with the same name replaces the bundled
+  whose first capture group is the version, optional `eol:`, `released:` and `latest:`; `eol` plus `released` draw the lifecycle timeline and version ladder). A rule with the same name replaces the bundled
   one; a broken rule is skipped with a note, never fatal.
 
-The desktop app's **Stack** screen shows the technologies of one site (proof, lifecycle and CVEs docked below the
-table), an all-sites matrix of technology by site, and the change log. The **site picker** at the top of Findings,
+The desktop app's **Stack** screen lists the technologies of one site, worst first (needs action, outdated, no known
+issues). Selecting one opens its page: a support timeline (released, end of fixes, today), the version ladder with
+yours marked, the proof, and its CVEs. There is also an all-sites matrix of technology by site, and the change log. The **site picker** at the top of Findings,
 Stack, Recon and Tools is one shared scope: choose a site once and every one of those screens follows it.
 
 ## Web crawl and site packages (`crawl`)

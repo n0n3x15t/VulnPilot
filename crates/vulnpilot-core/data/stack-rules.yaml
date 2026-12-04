@@ -3,6 +3,7 @@
 #     | dns-ns | dns-mx | dns-txt | dns-cname
 # pattern: a regex; its first capture group, if any, is the version.  confidence: 1-100.
 # indirect: true marks a signal that only implies the technology (the result is shown as "inferred").
+# released: {"cycle": "YYYY-MM-DD"} optional; with eol it draws the lifecycle timeline and version ladder.
 # eol: {"cycle": "YYYY-MM-DD"} matched against the version prefix; latest: "major.minor" newest known branch.
 
 # ---- web servers ----
@@ -68,7 +69,8 @@
 - name: PHP
   category: Language
   product: php
-  eol: {"5": "2018-12-31", "7.0": "2018-12-03", "7.1": "2019-12-01", "7.2": "2020-11-30", "7.3": "2021-12-06", "7.4": "2022-11-28", "8.0": "2023-11-26", "8.1": "2025-12-31", "8.2": "2026-12-31"}
+  eol: {"5": "2018-12-31", "7.0": "2018-12-03", "7.1": "2019-12-01", "7.2": "2020-11-30", "7.3": "2021-12-06", "7.4": "2022-11-28", "8.0": "2023-11-26", "8.1": "2025-12-31", "8.2": "2026-12-31", "8.3": "2027-12-31", "8.4": "2028-12-31"}
+  released: {"7.0": "2015-12-03", "7.1": "2016-12-01", "7.2": "2017-11-30", "7.3": "2018-12-06", "7.4": "2019-11-28", "8.0": "2020-11-26", "8.1": "2021-11-25", "8.2": "2022-12-08", "8.3": "2023-11-23", "8.4": "2024-11-21"}
   signals:
     - {in: header, name: x-powered-by, pattern: '(?i)\bphp(?:/([0-9][0-9A-Za-z.\-]*))?', confidence: 92}
     - {in: cookie, pattern: '^PHPSESSID$', confidence: 70, indirect: true}
@@ -130,6 +132,7 @@
 - name: Drupal
   category: CMS
   eol: {"7": "2025-01-05", "8": "2021-11-02", "9": "2023-11-01"}
+  released: {"7": "2011-01-05", "8": "2015-11-19", "9": "2020-06-03"}
   signals:
     - {in: html, pattern: '(?is)<meta[^>]+name=[\x22\x27]generator[\x22\x27][^>]*content=[\x22\x27]Drupal ([0-9][0-9.]*)', confidence: 95}
     - {in: header, name: x-generator, pattern: '(?i)drupal ([0-9][0-9.]*)', confidence: 95}
@@ -137,6 +140,7 @@
 - name: Joomla
   category: CMS
   eol: {"3": "2023-08-17"}
+  released: {"3": "2012-09-27"}
   signals:
     - {in: html, pattern: '(?is)<meta[^>]+name=[\x22\x27]generator[\x22\x27][^>]*content=[\x22\x27]Joomla!?[^\x22\x27]*?([0-9][0-9.]*)?[\x22\x27]', confidence: 95}
 - name: Shopify
@@ -167,12 +171,14 @@
   category: Front end
   product: jquery
   latest: "3.7"
+  released: {"1.12": "2016-05-20", "2.2": "2016-05-20", "3.5": "2020-04-10", "3.6": "2021-03-02", "3.7": "2023-05-11"}
   signals:
     - {in: asset, pattern: '(?i)jquery[-.]([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:\.min)?\.js', confidence: 95}
     - {in: asset, pattern: '(?i)/jquery(?:\.min)?\.js', confidence: 80}
 - name: Bootstrap
   category: Front end
   eol: {"2": "2013-08-19", "3": "2019-07-24", "4": "2023-01-01"}
+  released: {"2": "2012-01-31", "3": "2013-08-19", "4": "2018-01-18", "5": "2021-05-05"}
   latest: "5.3"
   signals:
     - {in: asset, pattern: '(?i)bootstrap[-.@]?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:\.min)?\.(?:js|css)', confidence: 92}
