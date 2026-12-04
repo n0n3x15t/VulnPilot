@@ -268,6 +268,33 @@ enum Command {
         #[arg(long)]
         sbom: Option<PathBuf>,
     },
+    /// Mirror an in-scope website (text files only, GET only, never leaving the host) and check the packages it
+    /// ships: library banners, CDN urls, source maps and exposed manifests, audited against OSV.
+    Crawl {
+        /// A host from the scope file
+        host: String,
+        #[arg(long, default_value_t = 60)]
+        max_pages: usize,
+        #[arg(long, default_value_t = 3)]
+        depth: usize,
+        /// Do not read source maps
+        #[arg(long)]
+        no_maps: bool,
+        /// Do not probe /package.json, /composer.lock and similar manifests
+        #[arg(long)]
+        no_manifests: bool,
+        /// Crawl and list packages, but do not look them up in OSV
+        #[arg(long)]
+        no_audit: bool,
+        /// Use only cached vulnerability data
+        #[arg(long)]
+        offline: bool,
+        /// Where to save the mirror (default: <config dir>/crawl/<host>)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// List past scans, with what changed in each
     History {
         /// Only scans that included this host
@@ -430,6 +457,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Sbom { path, out, no_vulns } => sbom_cmd(&db_path, path, out, no_vulns),
         Command::Tools { action } => tools_cmd(Scope::load(&cli.scope)?, action).await,
         Command::Stack { host, all, show, json, sbom } => stack_cmd(Scope::load(&cli.scope)?, &db_path, host, all, show, json, sbom).await,
+        Command::Crawl { host, max_pages, depth, no_maps, no_manifests, no_audit, offline, out, json } => {
+            crawl_cmd(Scope::load(&cli.scope)?, &db_path, host, max_pages, depth, !no_maps, !no_manifests, !no_audit, offline, out, json).await
+        }
         Command::Recon { host, tools, json } => recon_cmd(Scope::load(&cli.scope)?, host, tools, json).await,
         Command::Scan { all, host, active, report, threat_data, out, audit_log, system_proxy, no_alert, no_nuclei, nuclei_templates } => {
             let scope = Scope::load(&cli.scope)?;
@@ -759,6 +789,46 @@ async fn recon_cmd(scope: Scope, host: String, tools: Vec<String>, json: bool) -
         print!("{}", vulnpilot_core::recon::to_text(&report));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn crawl_cmd(scope: Scope, db: &Path, host: String, max_pages: usize, depth: usize, maps: bool, manifests: bool, audit: bool, offline: bool, out: Option<PathBuf>, json: bool) -> Result<ExitCode> {
+    let stop = new_stop_flag();
+    {
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+    let safe: String = host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    let mirror = out.unwrap_or_else(|| paths::config_dir().join("crawl").join(safe));
+    let o = vulnpilot_core::pipeline::run_crawl(vulnpilot_core::pipeline::CrawlRequest {
+        scope,
+        host,
+        options: vulnpilot_core::crawl::CrawlOptions { max_pages, max_depth: depth, fetch_maps: maps, probe_manifests: manifests, mirror_dir: Some(mirror), ..Default::default() },
+        audit_log: paths::audit_log_path(),
+        token_path: token_path(),
+        stop,
+        resolver: None,
+        audit: audit.then(|| vulnpilot_core::pipeline::CrawlAudit { db_path: db.to_path_buf(), config_dir: paths::config_dir(), offline }),
+    })
+    .await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&o)?);
+    } else {
+        print!("{}", vulnpilot_core::crawl::to_text(&o.report));
+        match o.audit_scan_id {
+            Some(id) => println!("  audit      saved as scan #{id}: {} vulnerable package(s), {} known-exploited. See: vulnpilot-cli report {id}", o.vulnerable, o.kev),
+            None if audit => println!("  audit      skipped"),
+            None => {}
+        }
+        for n in &o.audit_notes {
+            println!("  audit note: {n}");
+        }
+    }
+    Ok(if o.vulnerable > 0 { ExitCode::from(2) } else { ExitCode::SUCCESS })
 }
 
 async fn stack_cmd(scope: Scope, db: &Path, host: Option<String>, all: bool, show: bool, json: bool, sbom: Option<PathBuf>) -> Result<ExitCode> {

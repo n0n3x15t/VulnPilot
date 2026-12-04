@@ -2,7 +2,7 @@
   import { api } from '../lib/api';
   import { app } from '../lib/app.svelte';
   import { when } from '../lib/format';
-  import type { PackagesView } from '../lib/types';
+  import type { CrawlOutcome, PackagesView, TargetRow } from '../lib/types';
   import Sev from '../components/Sev.svelte';
 
   let view = $state<PackagesView | null>(null);
@@ -13,6 +13,20 @@
   let show = $state({ vulnerable: true, outdated: true });
   let eco = $state<string | null>(null);
   let q = $state('');
+
+  // crawl a website and audit the packages it ships
+  let targets = $state<TargetRow[]>([]);
+  let crawlHost = $state('');
+  let maxPages = $state(60);
+  let crawling = $state(false);
+  let crawl = $state<CrawlOutcome | null>(null);
+  $effect(() => { app.version; api.targets().then((t) => { targets = t; if (!crawlHost || !t.some((x) => x.host === crawlHost)) crawlHost = (app.reconSite && t.some((x) => x.host === app.reconSite) ? app.reconSite : t[0]?.host) ?? ''; }).catch(() => {}); });
+  async function runCrawl() {
+    crawling = true; crawl = null;
+    try { crawl = await api.runCrawl(crawlHost, maxPages); app.version++; }
+    catch (e) { app.say(String(e)); }
+    finally { crawling = false; }
+  }
 
   $effect(() => {
     app.version;
@@ -49,6 +63,31 @@
     </div>
   </div>
   {#if error}<div class="empty err">✖ {error}</div>{/if}
+
+  <div class="fbar" role="group" aria-label="Crawl a website">
+    <span class="lbl" style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute)">crawl site</span>
+    <select class="field sitepick" bind:value={crawlHost} aria-label="Website to crawl">
+      {#each targets as t (t.host)}<option value={t.host}>{t.host}</option>{/each}
+    </select>
+    <label class="chip" title="Most files to download. Text only (html, js, css, json, source maps); GET only; never leaves this host."><input type="number" min="1" max="500" bind:value={maxPages} style="width:54px;margin:0" aria-label="Maximum files" /> files max</label>
+    <button class="btn primary" onclick={runCrawl} disabled={crawling || !crawlHost}>{crawling ? 'crawling…' : '▶ crawl + audit'}</button>
+    <span class="t-mute" style="font-size:11.5px">Downloads this in-scope site's text files, then checks the packages it ships. Never leaves the host; package names go to OSV.</span>
+  </div>
+  {#if crawl}
+    {@const r = crawl.report}
+    <div style="padding:10px 18px;border-bottom:1px solid var(--line);font-size:12px;display:flex;flex-direction:column;gap:5px">
+      <div><b>{r.host}</b> · {r.pages.length} files · {Math.round(r.total_bytes / 1024)} KB · {r.packages.length} package{r.packages.length === 1 ? '' : 's'} found
+        {#if crawl.audit_scan_id}· <span class={crawl.vulnerable ? 't-bad' : 't-good'}>{crawl.vulnerable} vulnerable{crawl.kev ? `, ${crawl.kev} exploited` : ''}</span> · saved as project <b>{r.host} (web)</b>{/if}</div>
+      {#if r.mirror_dir}<div class="t-mute">mirror: {r.mirror_dir}</div>{/if}
+      {#each r.packages as c (c.ecosystem + c.name + c.version)}
+        <div class="line" style="padding:2px 0"><span class="id" style="min-width:170px">{c.name}</span><span style="min-width:90px">{c.version}</span><span class="t-dim">{c.how}</span><span class="at t-mute">{c.source}</span></div>
+      {/each}
+      {#if r.unversioned.length}<div class="t-mute">bundled without a version ({r.unversioned.length}): {r.unversioned.slice(0, 12).join(', ')}</div>{/if}
+      {#each r.findings as f, i (i)}<div><Sev sev={f.severity} /> <b>{f.title}</b> <span class="t-mute">{f.endpoint}</span></div>{/each}
+      {#if r.external_hosts.length}<div class="t-mute">other hosts linked, never fetched: {r.external_hosts.join(', ')}</div>{/if}
+      {#each [...r.notes, ...crawl.audit_notes] as n, i (i)}<div class="t-mute">note: {n}</div>{/each}
+    </div>
+  {/if}
 
   {#if proj}
     <div class="stats">

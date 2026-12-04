@@ -9,6 +9,7 @@
 pub mod alert;
 pub mod audit;
 pub mod config;
+pub mod crawl;
 pub mod dep_audit;
 pub mod check;
 pub mod checklist;

@@ -236,6 +236,24 @@ async fn run_recon(host: String, tools: Vec<String>) -> Res<vulnpilot_core::reco
     Ok(report)
 }
 
+/// Mirror an in-scope website and audit the packages it ships (same gates as a scan).
+#[tauri::command]
+async fn run_crawl(host: String, max_pages: usize) -> Res<pipeline::CrawlOutcome> {
+    let safe: String = host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    pipeline::run_crawl(pipeline::CrawlRequest {
+        scope: scope()?,
+        host,
+        options: vulnpilot_core::crawl::CrawlOptions { max_pages: max_pages.clamp(1, 500), mirror_dir: Some(paths::config_dir().join("crawl").join(safe)), ..Default::default() },
+        audit_log: paths::audit_log_path(),
+        token_path: paths::config_dir().join("tokens.json"),
+        stop: Arc::new(AtomicBool::new(false)),
+        resolver: None,
+        audit: Some(pipeline::CrawlAudit { db_path: paths::db_path(), config_dir: paths::config_dir(), offline: false }),
+    })
+    .await
+    .map_err(e)
+}
+
 // ---- Stack (technology detection): stored results, read-only -----------------------------------------------
 
 #[derive(serde::Serialize)]
@@ -526,6 +544,7 @@ pub fn run() {
             open_artifact,
             intel_run,
             sbom_export,
+            run_crawl,
             stack_latest,
             stack_sbom_export,
             get_ownership_info,

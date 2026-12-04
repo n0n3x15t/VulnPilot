@@ -396,6 +396,34 @@ The desktop app's **Stack** screen shows the technologies of one site (proof, li
 table), an all-sites matrix of technology by site, and the change log. The **site picker** at the top of Findings,
 Stack, Recon and Tools is one shared scope: choose a site once and every one of those screens follows it.
 
+## Web crawl and site packages (`crawl`)
+
+Download an in-scope website and check the packages it ships.
+
+```bash
+vulnpilot-cli crawl app.example.com                      # crawl, mirror, then audit the packages against OSV
+vulnpilot-cli crawl app.example.com --no-audit --max-pages 200 --depth 4
+vulnpilot-cli crawl app.example.com --offline            # cached vulnerability data only
+```
+
+- **Stays on the host.** Only hosts in `scope.yaml` (with ownership proven) can be crawled, not "any website". Every
+  request goes through the scoped client: rate-limited, audit-logged, stoppable. Links to other hosts, including CDNs,
+  are listed and **never fetched**.
+- **GET only, text only.** Pages, scripts, stylesheets, JSON and source maps are saved to a mirror folder
+  (`<config dir>/crawl/<host>/site/`); images, fonts and media are not downloaded. Paths that look state-changing
+  (`/logout`, `/delete/…`, `/reset`, …) are never requested. Limits: 60 files, depth 3, 40 MB by default.
+- **Where packages come from**: library banners and conventional file names for well-known libraries (an unknown name is
+  your own bundle and is not guessed at), CDN URLs read from the page (`…/npm/lodash@4.17.15/…`, cdnjs, unpkg), the
+  `package.json` files embedded in published **source maps**, and a short fixed list of exposed manifests
+  (`/package.json`, `/package-lock.json`, `/yarn.lock`, `/composer.json`, `/composer.lock`, `/requirements.txt`,
+  `/Gemfile.lock`). Bundled packages with no discoverable version are listed but cannot be audited.
+- **Audit.** The packages go through the same OSV audit as `audit`, saved as the project `<host> (web)`, so vulnerable
+  versions appear on the Packages screen with their fixed versions. This sends package names and versions to OSV.
+- **Findings from the crawl itself**: a public dependency manifest (Medium), published source maps (Low), and secrets in
+  your scripts (High, redacted). These are shown in the crawl result, not stored in the findings list.
+
+The desktop app has a **crawl site** row at the top of the Packages screen.
+
 ## External tools (`tools`)
 
 Run established security tools (nmap, httpx, dalfox, sqlmap, …) as separate processes, under the same gates. This is

@@ -3,7 +3,7 @@
 // the UI must show them as inert text.
 import type {
   AddTargetResult, DiffView, FindingDetail, FindingRow, HistoryRow, KevFeed, Overview, OwnershipInfo, PackagesView,
-  ReconReport, ReconTool, ScanDone, StackReport, StackTech, StackView, ScanEvent, ScanOptions, ScopeState, TargetRow, TorStatus,
+  ReconReport, ReconTool, ScanDone, StackReport, StackTech, StackView, ScanEvent, ScanOptions, ScopeState, CrawlOutcome, TargetRow, TorStatus,
 } from './types';
 
 const iso = (daysAgo: number, h = 9, m = 12) => new Date(Date.UTC(2026, 11, 3, h, m) - daysAgo * 86400000).toISOString();
@@ -473,4 +473,23 @@ export function mockStack(): StackView {
     { host: 'example.com', at: at(5), kind: 'removed', name: 'Universal Analytics', category: 'Third party', from: null, to: null, detail: 'no longer detected' },
   ];
   return { sites, changes };
+}
+
+export function mockCrawl(host: string): CrawlOutcome {
+  const c = (name: string, version: string, how: string, source: string) => ({ ecosystem: 'npm', name, version, how, source });
+  const files = ['/', '/about', '/pricing', '/static/app.4f1c.js', '/static/app.4f1c.js.map', '/static/vendor.js', '/static/site.css', '/package.json'];
+  return {
+    report: {
+      host, stopped: false, total_bytes: 2_480_000, mirror_dir: `~/.config/vulnpilot/crawl/${host}`,
+      pages: files.map((f, i) => ({ url: `https://${host}${f}`, status: 200, bytes: 4000 + i * 91000, kind: f.endsWith('.js') ? 'js' : f.endsWith('.css') ? 'css' : f.endsWith('.map') ? 'map' : f.endsWith('.json') ? 'json' : 'html', saved: `site/${host}${f === '/' ? '/index.html' : f}` })),
+      packages: [c('jquery', '3.4.1', 'library banner', '/static/vendor.js'), c('lodash', '4.17.15', 'CDN url', '/'), c('moment', '2.29.1', 'source map package.json', '/static/app.4f1c.js.map'), c('axios', '0.21.1', 'source map path', '/static/app.4f1c.js.map'), c('express', '4.17.1', 'exposed manifest', 'package.json')],
+      unversioned: ['left-pad', 'classnames'], external_hosts: ['cdn.jsdelivr.net', 'js.stripe.com', 'www.googletagmanager.com'],
+      notes: ['1 manifest file(s) exposed: package.json'],
+      findings: [
+        { check_id: 'crawl-manifest', title: 'Dependency manifest is public: package.json', severity: 'medium', host, endpoint: '/package.json', evidence: { request: 'GET /package.json', note: '5 packages with versions are readable by anyone', snippet: null }, remediation: 'Stop serving build and dependency files: keep them out of the web root.' },
+        { check_id: 'crawl-sourcemap', title: 'Source maps are public (1 file)', severity: 'low', host, endpoint: '/', evidence: { request: 'GET /static/app.4f1c.js.map', note: 'e.g. /static/app.4f1c.js.map', snippet: null }, remediation: 'Do not publish source maps to production, or restrict them.' },
+      ],
+    },
+    audit_scan_id: 43, vulnerable: 3, kev: 0, audit_notes: [],
+  };
 }

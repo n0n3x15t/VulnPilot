@@ -157,3 +157,9 @@ export interface StackChange { kind: 'appeared' | 'removed' | 'version' | 'downg
 export interface StackReport { host: string; at: string; techs: StackTech[]; changes: StackChange[]; notes: string[] }
 export interface StackChangeRecord extends StackChange { host: string; at: string }
 export interface StackView { sites: StackReport[]; changes: StackChangeRecord[] }
+
+// Crawl (mirror a site, audit the packages it ships)
+export interface CrawlComponent { ecosystem: string; name: string; version: string; how: string; source: string }
+export interface CrawlFile { url: string; status: number; bytes: number; kind: string; saved: string | null }
+export interface CrawlReport { host: string; pages: CrawlFile[]; packages: CrawlComponent[]; unversioned: string[]; external_hosts: string[]; mirror_dir: string | null; total_bytes: number; notes: string[]; findings: ReconFinding[]; stopped: boolean }
+export interface CrawlOutcome { report: CrawlReport; audit_scan_id: number | null; vulnerable: number; kev: number; audit_notes: string[] }

@@ -393,6 +393,84 @@ pub fn finish_recon(report: &mut crate::recon::ReconReport, config_dir: &std::pa
     }
 }
 
+// ---- crawl: mirror an in-scope site, then audit the packages it ships --------------------------------------
+
+pub struct CrawlRequest {
+    pub scope: Scope,
+    pub host: String,
+    pub options: crate::crawl::CrawlOptions,
+    pub audit_log: PathBuf,
+    pub token_path: PathBuf,
+    pub stop: Arc<AtomicBool>,
+    pub resolver: Option<Arc<dyn crate::dns::Dns>>,
+    /// Look the packages up in OSV and save the audit (needs the network feeds). `None`: crawl only.
+    pub audit: Option<CrawlAudit>,
+}
+
+pub struct CrawlAudit {
+    pub db_path: PathBuf,
+    pub config_dir: PathBuf,
+    pub offline: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct CrawlOutcome {
+    pub report: crate::crawl::CrawlReport,
+    /// Scan id of the saved package audit, when one ran.
+    pub audit_scan_id: Option<i64>,
+    pub vulnerable: usize,
+    pub kev: usize,
+    pub audit_notes: Vec<String>,
+}
+
+/// Same gates as a scan: in scope, ownership proven, rate limited, audit logged. The crawl itself stays on the host.
+pub async fn run_crawl(req: CrawlRequest) -> Result<CrawlOutcome> {
+    let entry = req.scope.find_host(&req.host).cloned().with_context(|| format!("{} is not in the scope file: refusing to touch it", req.host))?;
+    let resolver: Arc<dyn crate::dns::Dns> = match req.resolver.clone() {
+        Some(r) => r,
+        None => crate::tor::resolver().context("cannot start the DNS resolver")?,
+    };
+    if crate::tor::is_on() {
+        if let Some(reason) = crate::tor::unreachable_reason(entry.hostname()) {
+            anyhow::bail!("{reason}");
+        }
+    }
+    if req.scope.require_ownership_proof {
+        let tokens = TokenStore::load(&req.token_path)?;
+        let Some(token) = tokens.get(entry.hostname()).map(str::to_string) else {
+            anyhow::bail!("no ownership token yet. Run: vulnpilot-cli verify {}", entry.hostname());
+        };
+        let v = ownership::verify_host(resolver.as_ref(), entry.hostname(), &token).await;
+        if !v.is_verified() {
+            anyhow::bail!("ownership not proven ({v:?}). Run: vulnpilot-cli verify {}", entry.hostname());
+        }
+    }
+    let client = ScopedClient::new(req.scope.clone(), ClientOptions { audit_log: Some(req.audit_log.clone()), stop: req.stop.clone(), ..Default::default() })?;
+    let report = crate::crawl::crawl(&client, &entry, &req.options).await;
+    let mut out = CrawlOutcome { report, audit_scan_id: None, vulnerable: 0, kev: 0, audit_notes: vec![] };
+
+    let (Some(a), Some(mirror)) = (&req.audit, &req.options.mirror_dir) else { return Ok(out) };
+    let manifests = crate::crawl::saved_manifests(mirror);
+    let found = out.report.discovered(manifests);
+    if found.packages.is_empty() {
+        out.audit_notes.push("no packages with a version were found, so there is nothing to audit".into());
+        return Ok(out);
+    }
+    let mut store = Store::open(&a.db_path).with_context(|| format!("cannot open the history database {}", a.db_path.display()))?;
+    let threat = ThreatData::default().merge(store.threat_data()?).merge(ThreatData::load(&a.config_dir.join("threat-data.json"))?);
+    let feeds = FeedClient::new(FeedConfig { audit_log: Some(req.audit_log.clone()), ..FeedConfig::default() })?;
+    let opts = AuditOptions { offline: a.offline, refresh: false, check_outdated: false, cache_ttl_secs: 24 * 3600 };
+    let label = format!("{} (web)", entry.host);
+    let mut outcome = dep_audit::run_audit(&mut store, &feeds, vec![ProjectInput { label, found }], &threat, &opts).await?;
+    outcome.report.scoring_note = scoring::score_hosts_with(None, &threat, &mut outcome.report.hosts);
+    out.vulnerable = outcome.drafts.iter().filter(|d| !d.row.advisory_ids.is_empty()).count();
+    out.kev = outcome.drafts.iter().filter(|d| d.row.kev).count();
+    out.audit_notes = outcome.notes.clone();
+    let saved = dep_audit::save_audit(&mut store, &mut outcome)?;
+    out.audit_scan_id = Some(saved.id);
+    Ok(out)
+}
+
 // ---- external tools (nmap, sqlmap, dalfox, …): the ownership gate is the hard requirement -----------------
 
 pub struct ToolRequest {
