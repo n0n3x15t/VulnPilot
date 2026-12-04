@@ -241,4 +241,35 @@ button.line:hover{background:var(--hover)}
 .bar{height:6px;border-radius:3px;background:var(--line2);overflow:hidden}.bar>span{display:block;height:100%;background:var(--acc);transition:width .3s}
 .bar.good>span{background:var(--good)}.bar.mute>span{background:var(--mute)}
 
+
+/* ---- triage layout (Findings): filter bar, one-line rows, docked detail ---------------------------------- */
+.fill{display:flex;flex-direction:column;height:100vh;min-height:0}
+.fbar{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:8px 18px;border-bottom:1px solid var(--line);background:var(--bg2)}
+.fbar .grow{flex:1}
+.fbar .sep{width:1px;height:18px;background:var(--line);margin:0 3px}
+.fbar .sitepick{min-width:150px;max-width:190px;padding-right:4px}
+.fbar select.field{font-size:11.5px}
+.fbar select.field{min-height:28px}
+.sevchip{text-transform:uppercase;letter-spacing:.04em;font-size:10.5px}
+.sevchip b,.kevchip b{font-weight:700;color:var(--fg);margin-left:2px}
+.sevchip.cc.on{border-color:var(--sev-crit)}.sevchip.chg.on{border-color:var(--sev-high)}.sevchip.cm.on{border-color:var(--sev-med)}.sevchip.cl.on{border-color:var(--sev-low)}
+.kevchip{text-transform:uppercase;letter-spacing:.04em;font-size:10.5px;color:var(--kev-fg)}
+.kevchip.on{border-color:var(--bad);background:var(--kev-bg)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius-sm);overflow:hidden}
+.seg button{border:0;background:var(--bg2);color:var(--dim);min-height:26px;padding:0 10px;font-size:11.5px;font-weight:600}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--acc-soft);color:var(--acc-text)}
+.tblzone{flex:1;min-height:0}
+.tbl.fixed{table-layout:fixed}
+td.ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tbl tr.grp td{background:var(--bg2);color:var(--fg);padding:5px 14px;font-size:11px;border-bottom:1px solid var(--line);position:sticky;top:30px}
+.dock{flex:none;height:min(300px,38vh);display:grid;grid-template-columns:minmax(260px,1.05fr) minmax(280px,1.5fr) minmax(240px,1fr);border-top:1px solid var(--line);background:var(--panel);overflow:hidden}
+.dock>.empty{grid-column:1/-1;align-self:center;text-align:center}
+.dcol{padding:11px 14px;border-right:1px solid var(--line);overflow:auto;display:flex;flex-direction:column;gap:7px;min-width:0}
+.dcol:last-child{border-right:0}
+.dhead{display:flex;gap:7px;align-items:center}
+.dtitle{margin:0;font-size:13.5px;line-height:1.35;font-weight:700}
+.dcol pre.code{max-height:96px}
+@media(max-width:1000px){.dock{grid-template-columns:1fr;height:46vh}.dcol{border-right:0;border-bottom:1px solid var(--line)}}
+
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
