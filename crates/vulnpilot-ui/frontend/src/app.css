@@ -90,7 +90,7 @@ html[data-os="mac"] .side{padding-top:38px}
 @media(max-width:860px){.shell{flex-direction:column}.side{position:static;height:auto;flex:none;flex-direction:row;flex-wrap:wrap;gap:4px}.side .foot,.side .nlabel{display:none}.navlink{width:auto}.navlink.on::before{display:none}}
 
 /* ---- page scaffold (new) ----------------------------------------------------------------------------- */
-.page{flex:1;min-width:0;display:flex;flex-direction:column;gap:18px;padding:20px 24px 32px;max-width:1500px;width:100%;margin:0 auto}
+.page{flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;padding:14px 16px 24px;max-width:1640px;width:100%;margin:0 auto}
 .pagehead{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
 .pagehead .tt{display:flex;flex-direction:column;gap:2px}
 .pagehead h1{margin:0;font-size:22px;font-weight:750;letter-spacing:-.02em}
@@ -278,4 +278,46 @@ kbd{font:11px "JetBrains Mono",monospace;padding:2px 6px;border:1px solid var(--
 .toast{position:fixed;bottom:18px;right:18px;z-index:40;max-width:440px;padding:12px 16px;border-radius:12px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--elev-lg);overflow-wrap:anywhere}
 .bar{height:7px;border-radius:4px;background:var(--line2);overflow:hidden}.bar>span{display:block;height:100%;background:var(--grad);transition:width .3s}
 .bar.good>span{background:var(--good)}.bar.mute>span{background:var(--mute)}
+
+/* ---- dense operator layout ---------------------------------------------------------------------------- */
+/* KPI ribbon: every headline number at once, no wasted space */
+.ribbon{display:flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:11px;background:var(--surface);box-shadow:var(--elev);overflow:hidden}
+.ribbon .kpi{display:flex;flex-direction:column;justify-content:center;gap:3px;padding:10px 16px;border-right:1px solid var(--line);flex:1;min-width:88px}
+.ribbon .kpi:last-child{border-right:0}
+.ribbon .kpi .k{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--mute);font-weight:600}
+.ribbon .kpi .v{font-size:19px;font-weight:740;font-variant-numeric:tabular-nums;line-height:1.05}
+.ribbon .kpi .v small{font-size:11px;color:var(--dim);font-weight:500;margin-left:5px}
+.ribbon .kpi.hot .v{color:var(--bad)}.ribbon .kpi.warm .v{color:var(--acc-text)}
+.ribbon .kpi.exp{flex:2.4 1 240px;gap:6px}
+.exprow{display:flex;align-items:center;gap:11px}
+.exprow b{font-size:22px;font-weight:770;font-variant-numeric:tabular-nums;line-height:1}
+.expmeter{flex:1;height:8px;border-radius:5px;background:var(--line2);overflow:hidden;display:flex}
+.expmeter span{display:block;height:100%;transition:width .4s}
+
+/* flat panel (no floaty card padding) */
+.panel{border:1px solid var(--line);border-radius:11px;background:var(--surface);box-shadow:var(--elev);overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.panel>.ph{min-height:38px;padding:7px 14px;border-bottom:1px solid var(--line)}
+.panel .ph h2{font-size:12.5px;font-weight:650}
+
+/* dense table */
+.tbl.dense th{padding:6px 8px;font-size:10px}
+.tbl.dense td{padding:5px 8px;font-size:12px;vertical-align:middle}
+.tbl.dense th:first-child,.tbl.dense td:first-child{padding-left:14px}
+.tbl.dense th:last-child,.tbl.dense td:last-child{padding-right:14px}
+.tbl.dense tr.click:hover td{background:var(--hover)}
+.cnum{font-variant-numeric:tabular-nums;text-align:right;font-family:"JetBrains Mono",monospace}
+.cc{color:var(--sev-crit)}.chg{color:var(--sev-high)}.cm{color:var(--sev-med)}.cl{color:var(--sev-low)}
+.cz{color:var(--line)}
+.minibar{display:inline-flex;height:6px;width:100%;max-width:120px;border-radius:3px;overflow:hidden;background:var(--line2);vertical-align:middle}
+.minibar span{display:block;height:100%}
+.minibar .c{background:var(--bar-crit)}.minibar .h{background:var(--bar-high)}.minibar .m{background:var(--bar-med)}.minibar .l{background:var(--bar-low)}
+
+/* thin KEV alert bar */
+.kevbar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:9px 14px;border-radius:10px;
+  background:linear-gradient(90deg,color-mix(in srgb,var(--bad) 16%,transparent),color-mix(in srgb,var(--bad) 5%,transparent));
+  border:1px solid color-mix(in srgb,var(--bad) 34%,var(--line))}
+.kevbar .b{color:var(--alert-fg);display:flex;align-items:center;gap:8px;font-weight:650;font-size:13px}
+.kevbar .b svg{color:var(--bad);flex:none}
+.kevbar .sub{font-size:11.5px;color:var(--alert-sub);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scoredot{flex:none;width:34px;text-align:center;font-family:"JetBrains Mono",monospace;font-weight:700;font-size:12px}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
