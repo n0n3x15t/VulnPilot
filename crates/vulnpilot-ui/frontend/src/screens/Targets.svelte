@@ -79,7 +79,7 @@
 
     <div class="scroll tblzone" role="grid" tabindex="0" aria-label="Websites (j/k or arrows move)" onkeydown={onKey}>
       <table class="tbl fixed">
-        <colgroup><col /><col style="width:96px" /><col style="width:84px" /><col style="width:84px" /><col style="width:78px" /><col style="width:120px" /><col style="width:120px" /><col style="width:130px" /></colgroup>
+        <colgroup><col /><col style="width:112px" /><col style="width:108px" /><col style="width:100px" /><col style="width:96px" /><col style="width:120px" /><col style="width:120px" /><col style="width:130px" /></colgroup>
         <thead><tr><th>website</th><th>ownership</th><th>exposure</th><th>data</th><th>active</th><th>reach</th><th>open</th><th>last scan</th></tr></thead>
         <tbody>
           {#each rows as r (r.host)}

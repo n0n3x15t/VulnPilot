@@ -66,7 +66,7 @@
 
   <div class="scroll tblzone" role="grid" tabindex="0" aria-label="Runs (j/k or arrows move)" onkeydown={onKey}>
     <table class="tbl fixed">
-      <colgroup><col style="width:52px" /><col style="width:130px" /><col style="width:72px" /><col style="width:56px" /><col style="width:72px" /><col /><col style="width:64px" /><col style="width:64px" /><col style="width:64px" /><col style="width:104px" /><col style="width:98px" /></colgroup>
+      <colgroup><col style="width:56px" /><col style="width:150px" /><col style="width:96px" /><col style="width:64px" /><col style="width:84px" /><col /><col style="width:64px" /><col style="width:64px" /><col style="width:64px" /><col style="width:104px" /><col style="width:98px" /></colgroup>
       <thead><tr><th>#</th><th>started</th><th>type</th><th>sites</th><th>took</th><th>c / h / m / l</th><th class="num">new</th><th class="num">fixed</th><th class="num">worse</th><th class="num">not re-chk</th><th class="num">unreachable</th></tr></thead>
       <tbody>
         {#each shown as r (r.id)}

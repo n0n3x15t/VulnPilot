@@ -130,10 +130,10 @@
         <thead><tr><th>technology</th><th>version</th><th>confidence</th><th>status</th><th>seen in</th><th>{scoped ? 'category' : 'site'}</th></tr></thead>
         <tbody>
           {#each groups as g (g.head)}
-            <tr class="grp"><td colspan="6">{g.head} · {g.rows.length}</td></tr>
+            <tr class="grp"><td colspan="6">{g.head}<span class="n">{g.rows.length}</span></td></tr>
             {#each g.rows as r (r.key)}
               <tr data-key={r.key} class:sel={r.key === sel} onclick={() => (sel = r.key)}>
-                <td class="k">{r.t.name}</td>
+                <td class="tn">{r.t.name}</td>
                 <td>{r.t.version ?? '–'}</td>
                 <td><span class="conf"><i style="--w:{r.t.confidence}%;--c:{confColor(r.t.confidence)}"></i>{r.t.confidence}%</span></td>
                 <td>

@@ -3,25 +3,27 @@
   import { PIPELINE, app } from '../lib/app.svelte';
   import { plural, score, when } from '../lib/format';
   import { buildSites, rankSites, type Site } from '../lib/sites';
-  import type { FindingRow, Overview, PackagesView, TargetRow } from '../lib/types';
+  import type { FindingRow, Overview, PackagesView, StackView, TargetRow } from '../lib/types';
   import Sev from '../components/Sev.svelte';
 
   let o = $state<Overview | null>(null);
   let targets = $state<TargetRow[]>([]);
   let findings = $state<FindingRow[]>([]);
   let packages = $state<PackagesView | null>(null);
+  let stack = $state<StackView>({ sites: [], changes: [] });
   let error = $state<string | null>(null);
 
   $effect(() => {
     app.version;
-    Promise.all([api.overview(), api.targets().catch(() => []), api.findings(), api.packages().catch(() => null)])
-      .then(([ov, t, f, p]) => { o = ov; targets = t; findings = f; packages = p; error = null; })
+    Promise.all([api.overview(), api.targets().catch(() => []), api.findings(), api.packages().catch(() => null), api.stackLatest().catch(() => ({ sites: [], changes: [] }))])
+      .then(([ov, t, f, p, s]) => { o = ov; targets = t; findings = f; packages = p; stack = s; error = null; })
       .catch((e) => (error = String(e)));
   });
 
   const sites = $derived<Site[]>(rankSites(buildSites(targets, findings, packages?.projects ?? [])));
-  const oldest = $derived(findings.reduce<FindingRow | null>((a, f) => (!a || f.age_days > a.age_days ? f : a), null));
   const vulnPkgs = $derived(packages?.projects.reduce((a, p) => a + p.vulnerable, 0) ?? 0);
+  const total = $derived(o ? o.counts.critical + o.counts.high + o.counts.medium + o.counts.low + o.counts.info : 0);
+  const part = (n: number) => (total ? `${(n / total) * 100}%` : '0%');
 
   /** 0–100: how exposed you are, weighted so one exploited vulnerability outweighs many low ones. */
   const exposure = $derived.by(() => {
@@ -30,97 +32,160 @@
     return Math.min(100, Math.round(o.kev_matches.length * 22 + c.critical * 12 + c.high * 6 + c.medium * 2 + c.low * 0.6));
   });
   const expCls = $derived(exposure >= 67 ? 't-bad' : exposure >= 34 ? 't-warn' : exposure > 0 ? 't-info' : 't-good');
+  const expWord = $derived(exposure >= 67 ? 'high' : exposure >= 34 ? 'elevated' : exposure > 0 ? 'low' : 'clear');
 
-  // The pipeline mirrors a real scan: live while one runs, all-done once the last scan has saved.
   const stageState = (i: number) => (app.stageIdx >= 0 ? (i < app.stageIdx ? 'done' : i === app.stageIdx ? 'live' : '') : o?.last_scan ? 'done' : '');
 
-  const worstFor = (id: string) => findings.filter((f) => f.host === id).sort((a, b) => b.score - a.score).slice(0, 2);
+  // technology stack, per site
+  const stackOf = (host: string) => stack.sites.find((s) => s.host === host)?.techs ?? [];
+  const techs = $derived(stack.sites.flatMap((s) => s.techs));
+  const eol = $derived(techs.filter((t) => t.eol).length);
+  const outdated = $derived(techs.filter((t) => t.newer_branch).length);
+  const stackCves = $derived(techs.reduce((n, t) => n + t.cves.length, 0));
+
+  // trend sparkline: total open per scan
+  const trend = $derived(o?.trend ?? []);
+  const spark = $derived.by(() => {
+    if (trend.length < 2) return null;
+    const max = Math.max(1, ...trend.map((p) => p.total));
+    const x = (i: number) => (i / (trend.length - 1)) * 300;
+    const y = (v: number) => 56 - (v / max) * 50;
+    return { total: trend.map((p, i) => `${x(i)},${y(p.total)}`).join(' '), ch: trend.map((p, i) => `${x(i)},${y(p.critical_high)}`).join(' '), max };
+  });
 </script>
 
-<div class="top">
-  <h1>overview{#if o}<span class="dim">· exposure=<span class={expCls}>{exposure}</span> open={o.total_open} kev=<span class={o.kev_matches.length ? 't-bad' : 't-good'}>{o.kev_matches.length}</span></span>{/if}</h1>
-  <span class="meta">{plural(targets.length, 'website')} · {plural(packages?.projects.length ?? 0, 'package project')}</span>
-  <div class="right">
-    <button class="cmd" onclick={() => (app.paletteOpen = true)} aria-label="Open command palette">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-      <span class="txt">search or run a command</span><kbd>⌘K</kbd>
-    </button>
-    <button class="btn" onclick={() => (app.addOpen = true)}>+ add site</button>
-    <button class="btn primary" onclick={() => app.start({ hosts: targets.map((t) => t.host), active: false, nuclei: true })} disabled={app.running || !targets.length}>{#if app.running}● scanning…{:else}▶ scan all{/if}</button>
-  </div>
-</div>
-
-{#if error}<div class="empty err">✖ {error}</div>{/if}
-
-{#if o}
-  <div class="stats">
-    <div class="stat"><div class="k">Open</div><div class="v">{o.total_open}{#if o.last_scan}<span class="t-mute" style="font-size:12.5px;font-weight:500"> +{o.last_scan.new}/−{o.last_scan.resolved}</span>{/if}</div></div>
-    <div class="stat"><div class="k">Exploited</div><div class="v" class:t-bad={o.kev_matches.length > 0}>{o.kev_matches.length}</div></div>
-    <div class="stat"><div class="k">Critical</div><div class="v" class:cc={o.counts.critical > 0}>{o.counts.critical}</div></div>
-    <div class="stat"><div class="k">High</div><div class="v" class:chg={o.counts.high > 0}>{o.counts.high}</div></div>
-    <div class="stat"><div class="k">Medium</div><div class="v" class:cm={o.counts.medium > 0}>{o.counts.medium}</div></div>
-    <div class="stat"><div class="k">Low</div><div class="v" class:cl={o.counts.low > 0}>{o.counts.low}</div></div>
-    <div class="stat"><div class="k">Oldest</div><div class="v">{oldest ? `${oldest.age_days}d` : '–'}</div></div>
-    <div class="stat"><div class="k">Vuln pkgs</div><div class="v" class:chg={vulnPkgs > 0}>{vulnPkgs}</div></div>
-  </div>
-
-  <div class="page">
-    {#if o.kev_matches.length}
-      <div class="kevbar">
-        <span class="b"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2 4.1 12.7a1 1 0 0 0 .8 1.6H11l-1 7.7 8.9-10.7a1 1 0 0 0-.8-1.6H12z"/></svg>{o.kev_matches.length} actively exploited {o.kev_matches.length === 1 ? 'vulnerability' : 'vulnerabilities'}</span>
-        <span class="sub">{o.kev_matches.slice(0, 4).map((m) => `${m.cve} · ${m.location}${m.ransomware ? ' (ransomware)' : ''}`).join('   ·   ')}</span>
-        <button class="btn sm" style="margin-left:auto" onclick={() => app.go('kev')}>kev feed →</button>
-      </div>
-    {:else if o.kev_catalog_size === 0}
-      <div class="kevbar"><span class="b" style="color:var(--fg)">CISA known-exploited catalog not synced yet.</span><button class="btn sm" style="margin-left:auto" onclick={() => app.go('kev')}>sync →</button></div>
-    {/if}
-
-    <div class="pipe" aria-label="Scan pipeline">
-      {#each PIPELINE as s, i (s)}
-        {#if i}<span class="arr">→</span>{/if}
-        <span class="stage {stageState(i)}"><span class="d"></span>{s}{#if stageState(i) === 'live' && s === 'checks'} · {app.scanHosts.filter((h) => h.state === 'done' || h.state === 'skipped').length}/{app.scanHosts.length}{/if}</span>
-      {/each}
-      <span style="margin-left:auto;color:var(--mute)">{#if app.running}running…{:else if o.last_scan}scan #{o.last_scan.id} · {when(o.last_scan.started_at)}{:else}no scan yet{/if}</span>
+<div class="fill">
+  <div class="top">
+    <h1>overview<span class="dim">· {plural(targets.length, 'website')} · {plural(packages?.projects.length ?? 0, 'package project')}</span></h1>
+    <div class="right">
+      <button class="cmd" onclick={() => (app.paletteOpen = true)} aria-label="Open command palette">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+        <span class="txt">search or run a command</span><kbd>⌘K</kbd>
+      </button>
+      <button class="btn" onclick={() => (app.addOpen = true)}>+ add site</button>
+      <button class="btn primary" onclick={() => app.start({ hosts: targets.map((t) => t.host), active: false, nuclei: true })} disabled={app.running || !targets.length}>{#if app.running}● scanning…{:else}▶ scan all{/if}</button>
     </div>
+  </div>
+  {#if error}<div class="empty err">✖ {error}</div>{/if}
 
-    <div class="csplit">
-      <section class="panel" aria-labelledby="as">
-        <div class="ph"><h2 id="as">Attack surface <b>{sites.length}</b></h2><span class="hint">most urgent first</span></div>
-        <div class="tree">
-          {#each sites as s (s.id)}
-            <button class="node host" onclick={() => app.openSite(s.id)}>
-              <span>{s.name}</span>
-              <span class="right">
-                {#if s.kev}<span class="sev kev">KEV</span>{/if}
-                {#if s.critical}<span class="cc">{s.critical}c</span>{/if}{#if s.high}<span class="chg">{s.high}h</span>{/if}{#if s.newCount}<span class="t-acc">+{s.newCount}</span>{/if}
-                {#if !s.open}<span>{s.kind === 'website' && s.target?.last_scan_at == null ? 'never scanned' : 'clean'}</span>{/if}
-              </span>
-            </button>
-            {#each worstFor(s.id) as f, i (f.key)}
-              <button class="node sub2" onclick={() => app.openFinding(f.key, f.host)}>{i === worstFor(s.id).length - 1 ? '└─' : '├─'} <span class="at" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{f.title}</span></button>
-            {/each}
+  {#if o}
+    <div class="scroll ov">
+      <!-- 1. the state of things, in three blocks -->
+      <section class="ov-hero" aria-label="Summary">
+        <div class="hb">
+          <span class="lbl">exposure</span>
+          <div class="big {expCls}">{exposure}<small> / 100 · {expWord}</small></div>
+          <div class="sevbar" role="img" aria-label="Open findings by severity">
+            <span style="width:{part(o.counts.critical)};background:var(--sev-crit)"></span><span style="width:{part(o.counts.high)};background:var(--sev-high)"></span><span style="width:{part(o.counts.medium)};background:var(--sev-med)"></span><span style="width:{part(o.counts.low)};background:var(--sev-low)"></span><span style="width:{part(o.counts.info)};background:var(--sev-info)"></span>
+          </div>
+          <div class="legend">
+            <span><i style="background:var(--sev-crit)"></i>critical <b>{o.counts.critical}</b></span><span><i style="background:var(--sev-high)"></i>high <b>{o.counts.high}</b></span><span><i style="background:var(--sev-med)"></i>medium <b>{o.counts.medium}</b></span><span><i style="background:var(--sev-low)"></i>low <b>{o.counts.low}</b></span>
+          </div>
+          <div class="t-mute">{o.total_open} open{#if o.last_scan}{' · '}<span class="t-acc">+{o.last_scan.new}</span> new · <span class="t-good">−{o.last_scan.resolved}</span> fixed since the previous scan{/if}{#if vulnPkgs}{' · '}{vulnPkgs} vulnerable package{vulnPkgs === 1 ? '' : 's'}{/if}</div>
+        </div>
+
+        <div class="hb" class:alert={o.kev_matches.length > 0}>
+          <span class="lbl">known exploited</span>
+          <div class="big {o.kev_matches.length ? 't-bad' : 't-good'}">{o.kev_matches.length}<small> on CISA KEV</small></div>
+          {#each o.kev_matches.slice(0, 3) as m (m.cve + m.location)}
+            <button class="kline" onclick={() => app.go('kev')}><b>{m.cve}</b><span class="t-dim">{m.location}</span>{#if m.ransomware}<span class="tag bad">ransomware</span>{/if}</button>
           {/each}
-          {#if !sites.length}<div class="empty">No websites yet. Press <kbd>n</kbd> to add one.</div>{/if}
+          {#if !o.kev_matches.length && o.kev_catalog_size > 0}<div class="t-mute">None of the software versions we found is on the known-exploited list.</div>{/if}
+          {#if o.kev_catalog_size === 0}<div class="t-mute">The CISA catalog has not been synced yet.</div><button class="btn sm" onclick={() => app.go('kev')}>sync the KEV feed →</button>{/if}
+          {#if o.kev_matches.length > 3}<button class="btn sm" onclick={() => app.go('kev')}>+{o.kev_matches.length - 3} more →</button>{/if}
+        </div>
+
+        <div class="hb">
+          <span class="lbl">last scan</span>
+          {#if app.running}
+            <div class="big t-acc">live<small> · {app.scanHosts.filter((h) => h.state === 'done' || h.state === 'skipped').length}/{app.scanHosts.length} sites</small></div>
+          {:else if o.last_scan}
+            <div class="big">#{o.last_scan.id}<small> · {when(o.last_scan.started_at)}</small></div>
+            <div class="t-mute">{o.last_scan.mode} · {plural(o.last_scan.host_count, 'site')}{#if o.last_scan.unreachable}{' · '}<span class="t-warn">{o.last_scan.unreachable} unreachable</span>{/if}{#if o.last_scan.escalated}{' · '}<span class="t-bad">{o.last_scan.escalated} escalated</span>{/if}</div>
+          {:else}
+            <div class="big t-mute">none<small> yet</small></div>
+          {/if}
+          <div class="stages" aria-label="Scan pipeline">
+            {#each PIPELINE as s, i (s)}<span class="stage {stageState(i)}"><span class="d"></span>{s}</span>{/each}
+          </div>
+          <div class="chips"><button class="btn sm" onclick={() => app.go('history')}>history →</button><button class="btn sm" onclick={() => app.go('scan')}>scan options →</button></div>
         </div>
       </section>
 
-      <section class="panel" aria-labelledby="ff">
-        <div class="ph"><h2 id="ff">Fix first <b>{o.top.length}</b></h2><button class="btn sm" onclick={() => { app.site = 'all'; app.go('findings'); }}>all findings →</button></div>
-        <div class="log">
+      <!-- 2. where to look: sites and the findings to fix first -->
+      <div class="ov-main">
+        <section class="panel" aria-labelledby="sites">
+          <div class="ph"><h2 id="sites">Sites <b>{sites.length}</b></h2><span class="hint">most urgent first · click to open its findings</span></div>
+          <div class="sitegrid head" aria-hidden="true"><span>site</span><span>findings</span><span></span><span>stack</span><span>scanned</span></div>
+          {#each sites as s (s.id)}
+            {@const st = stackOf(s.id)}
+            <button class="sitegrid row" onclick={() => app.openSite(s.id)}>
+              <span class="nm"><b>{s.name}</b>{#if s.kind === 'project'}<span class="tag">package</span>{/if}</span>
+              <span class="sevbar sm" role="img" aria-label="{s.open} open">
+                <span style="width:{s.bar.c};background:var(--sev-crit)"></span><span style="width:{s.bar.h};background:var(--sev-high)"></span><span style="width:{s.bar.m};background:var(--sev-med)"></span><span style="width:{s.bar.l};background:var(--sev-low)"></span>
+              </span>
+              <span class="cnt">
+                {#if s.kev}<span class="tag bad">KEV</span>{/if}{#if s.critical}<span class="cc">{s.critical}c</span>{/if}{#if s.high}<span class="chg">{s.high}h</span>{/if}{#if s.medium}<span class="cm">{s.medium}m</span>{/if}{#if s.low}<span class="cl">{s.low}l</span>{/if}
+                {#if !s.open}<span class="t-good">{s.kind === 'website' && s.target?.last_scan_at == null ? '' : 'clean'}</span>{/if}
+              </span>
+              <span class="stk">
+                {#if st.length}{#if !st.some((t) => t.eol || t.cves.length)}<span class="t-dim">{st.length} tech</span>{/if}{#if st.some((t) => t.eol)}<span class="tag bad">{st.filter((t) => t.eol).length} EOL</span>{/if}{#if st.reduce((n, t) => n + t.cves.length, 0)}<span class="tag warn">{st.reduce((n, t) => n + t.cves.length, 0)} CVE</span>{/if}{:else}<span class="t-mute">–</span>{/if}
+              </span>
+              <span class="t-mute">{s.kind === 'website' ? (s.target?.last_scan_at ? when(s.target.last_scan_at) : 'never') : ''}</span>
+            </button>
+          {/each}
+          {#if !sites.length}<div class="empty">No websites yet. Press <kbd>n</kbd> to add one.</div>{/if}
+        </section>
+
+        <section class="panel" aria-labelledby="ff">
+          <div class="ph"><h2 id="ff">Fix first <b>{o.top.length}</b></h2><button class="btn sm" onclick={() => { app.site = 'all'; app.go('findings'); }}>all findings →</button></div>
           {#each o.top as r (r.key)}
-            <button class="line" class:hot={r.kev} onclick={() => app.openFinding(r.key, r.host)}>
-              <span class="ts">{score(r.score)}</span>
-              <span class="lv"><Sev sev={r.severity} kev={r.kev} /></span>
-              <span class="id">{r.title}</span>
-              <span class="at">{r.location}</span>
-              <span class="ts" style="margin-left:auto">{r.age_days}d</span>
+            <button class="fixrow" class:hot={r.kev} onclick={() => app.openFinding(r.key, r.host)}>
+              <span class="sc">{score(r.score)}</span>
+              <span class="tx"><b>{r.title}</b><span class="t-dim">{r.location}</span></span>
+              <span class="rt"><Sev sev={r.severity} kev={r.kev} /><span class="t-mute">{r.age_days}d</span></span>
             </button>
           {/each}
           {#if !o.top.length}<div class="empty">Nothing open.</div>{/if}
-        </div>
-      </section>
+        </section>
+      </div>
+
+      <!-- 3. direction of travel, stack health, what changed -->
+      <div class="ov-foot">
+        <section class="panel">
+          <div class="ph"><h2>Trend</h2><span class="hint">open findings per scan</span></div>
+          <div class="pbody">
+            {#if spark}
+              <svg viewBox="0 0 300 60" preserveAspectRatio="none" class="spark" role="img" aria-label="Open findings over the last scans">
+                <polyline points={spark.total} fill="none" stroke="var(--dim)" stroke-width="1.6" vector-effect="non-scaling-stroke" />
+                <polyline points={spark.ch} fill="none" stroke="var(--sev-high)" stroke-width="2" vector-effect="non-scaling-stroke" />
+              </svg>
+              <div class="legend"><span><i style="background:var(--dim)"></i>all open · max {spark.max}</span><span><i style="background:var(--sev-high)"></i>critical + high</span></div>
+            {:else}<div class="t-mute">The trend appears after the second scan.</div>{/if}
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="ph"><h2>Stack health</h2><button class="btn sm" onclick={() => app.go('stack')}>open stack →</button></div>
+          <div class="pbody">
+            {#if techs.length}
+              <div class="mini"><div><b>{techs.length}</b><span>technologies</span></div><div><b class:t-bad={eol}>{eol}</b><span>end of life</span></div><div><b class:t-warn={outdated}>{outdated}</b><span>outdated</span></div><div><b class:t-bad={stackCves}>{stackCves}</b><span>known CVEs</span></div></div>
+            {:else}<div class="t-mute">No stack detected yet.</div><button class="btn sm" onclick={() => app.go('stack')}>detect the stack →</button>{/if}
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="ph"><h2>Recent stack changes</h2><span class="hint">{stack.changes.length} logged</span></div>
+          <div class="pbody">
+            {#each stack.changes.slice(0, 4) as c, i (i)}
+              <div class="chg-row"><span class="g {c.kind}">{c.kind === 'appeared' ? '+' : c.kind === 'removed' ? '−' : c.kind === 'downgrade' ? '↓' : c.kind === 'hidden' ? '?' : '↑'}</span><b>{c.name}</b><span class="t-mute">{c.host}</span><span class="t-dim">{c.kind}</span></div>
+            {/each}
+            {#if !stack.changes.length}<div class="t-mute">Nothing has changed between detections.</div>{/if}
+          </div>
+        </section>
+      </div>
     </div>
-  </div>
-{:else if !error}
-  <div class="empty">loading…</div>
-{/if}
+  {:else if !error}
+    <div class="empty">loading…</div>
+  {/if}
+</div>
