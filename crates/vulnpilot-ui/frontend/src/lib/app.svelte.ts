@@ -2,18 +2,21 @@
 // (kept here so switching screens never loses a running scan's live view).
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, inTauri } from './api';
+import { GENERATED_THEMES } from './themes.generated';
 import type { ScanDone, ScanEvent, ScanOptions, TorStatus } from './types';
 
 export const TABS = ['overview', 'targets', 'scan', 'findings', 'packages', 'kev', 'history', 'recon', 'traffic', 'tools'] as const;
 export type Tab = (typeof TABS)[number];
 export const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', targets: 'Targets', scan: 'Scan', findings: 'Findings', packages: 'Packages', kev: 'KEV feed', history: 'History', recon: 'Recon', traffic: 'Traffic', tools: 'Tools' };
 
-export const THEMES = [
-  { id: 'graphite', label: 'Graphite', note: 'dark, orange accent', dot: '#FF8A3D', bg: '#0E0F11', dark: true },
-  { id: 'midnight', label: 'Midnight', note: 'dark navy, blue accent', dot: '#7AA7FF', bg: '#0B0F1A', dark: true },
-  { id: 'forest', label: 'Forest', note: 'dark, green accent', dot: '#4ADE80', bg: '#0C100E', dark: true },
-  { id: 'paper', label: 'Paper', note: 'light', dot: '#C2410C', bg: '#F6F5F2', dark: false },
+// The first four are hand-tuned in app.css; the rest are generated into themes.css by scripts/gen-themes.py.
+const BUILTIN = [
+  { id: 'graphite', label: 'Graphite', family: 'VulnPilot', note: 'dark, orange accent', dot: '#FF8A3D', bg: '#0E0F11', dark: true },
+  { id: 'midnight', label: 'Midnight', family: 'VulnPilot', note: 'dark navy, blue accent', dot: '#7AA7FF', bg: '#0B0F1A', dark: true },
+  { id: 'forest', label: 'Forest', family: 'VulnPilot', note: 'dark, green accent', dot: '#4ADE80', bg: '#0C100E', dark: true },
+  { id: 'paper', label: 'Paper', family: 'VulnPilot', note: 'light', dot: '#C2410C', bg: '#F6F5F2', dark: false },
 ] as const;
+export const THEMES = [...BUILTIN, ...GENERATED_THEMES] as const;
 export type ThemeId = (typeof THEMES)[number]['id'];
 
 export function loadTheme(): ThemeId {
@@ -33,6 +36,9 @@ export function applyWindowAppearance(t: ThemeId) {
   w.setTheme(th.dark ? 'dark' : 'light').catch(() => {});
   w.setBackgroundColor(th.bg).catch(() => {});
 }
+
+/** The stages a scan moves through, shown as a pipeline on Overview and Scan. */
+export const PIPELINE = ['scope', 'checks', 'nuclei', 'save', 'report'] as const;
 
 export interface CellState { state: 'running' | 'done'; findings: number }
 export interface HostProgress { host: string; state: 'waiting' | 'running' | 'done' | 'skipped'; reachable: boolean | null; findings: number; reason?: string }
@@ -72,6 +78,15 @@ class AppState {
   scanOpts = $state<ScanOptions | null>(null);
   private n = 0;
   private wired = false;
+
+  /** Which PIPELINE stage the running scan is in (-1 when idle), read off the events already received. */
+  get stageIdx(): number {
+    if (!this.running) return -1;
+    const said = (p: string) => this.notes.some((n) => n.text.startsWith(p));
+    if (said('saved')) return 3;
+    if (said('nuclei')) return 2;
+    return this.scanHosts.some((h) => h.state !== 'waiting') ? 1 : 0;
+  }
 
   get dialogOpen() { return this.addOpen || this.themeOpen || this.torOpen || this.paletteOpen; }
 

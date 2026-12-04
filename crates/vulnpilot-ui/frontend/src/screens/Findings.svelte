@@ -124,7 +124,6 @@
               <th aria-sort={ariaSort('severity')}><button onclick={() => sortBy('severity')}>Sev{arrow('severity')}</button></th>
               <th aria-sort={ariaSort('title')}><button onclick={() => sortBy('title')}>Finding{arrow('title')}</button></th>
               <th>{app.site === 'all' ? 'Where' : 'Path'}</th>
-              <th aria-sort={ariaSort('check')}><button onclick={() => sortBy('check')}>Check{arrow('check')}</button></th>
               <th aria-sort={ariaSort('epss')}><button onclick={() => sortBy('epss', true)}>EPSS{arrow('epss')}</button></th>
               <th class="num" aria-sort={ariaSort('age')}><button onclick={() => sortBy('age', true)}>Age{arrow('age')}</button></th>
             </tr></thead>
@@ -133,9 +132,8 @@
                 <tr class="click" class:sel={app.selectedFinding === r.key} onclick={() => (app.selectedFinding = r.key)}>
                   <td class="mono nw">{score(r.score)}</td>
                   <td><Sev sev={r.severity} kev={r.kev} /></td>
-                  <td>{r.title}{#if r.age_days <= 1}<span class="t-acc" style="margin-left:6px;font-size:11px">new</span>{/if}{#if r.cve}<span class="sub mono">{r.cve}</span>{/if}</td>
+                  <td class="k">{r.title}{#if r.age_days <= 1}<span class="t-acc" style="margin-left:6px;font-size:11px">new</span>{/if}<span class="sub mono">{r.check_id}{r.cve ? ` · ${r.cve}` : ''}</span></td>
                   <td class="mono t-dim" style="font-size:12px">{app.site === 'all' ? r.location : pathOf(r)}</td>
-                  <td class="t-dim nw">{r.check_id}</td>
                   <td class="t-dim nw">{pct(r.epss)}</td>
                   <td class="num t-dim nw">{r.age_days}d</td>
                 </tr>

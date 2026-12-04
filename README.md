@@ -527,7 +527,7 @@ full-window panes, dense tables, and a detail panel on the right.
 Keys: `1`-`9` and `0` screens · `/` search findings · `s` scan · `n` add a site · `t` theme · `o` Tor mode · `⌘K`/`Ctrl+K`
 command palette (jump to any screen or website, or run an action).
 
-Themes (press `t`): Graphite (default), Midnight, Forest, and Paper (light). The window frame follows the theme.
+Themes (press `t`, arrows preview live): Graphite (default), Midnight, Forest, Paper (light), plus Ayu, Tokyo Night, Catppuccin (Mocha/Latte), Gruvbox and Solarized, each in a dark and a light variant. The window frame follows the theme. New themes are a single entry in `crates/vulnpilot-ui/frontend/scripts/gen-themes.py` (about 14 core colours; the severity, alert and selection colours are derived), then `python3 scripts/gen-themes.py`.
 
 - **No logic in the shell.** `crates/vulnpilot-core/src/ui_api.rs` holds every view model and query, with unit tests.
   The `#[tauri::command]` functions only marshal arguments. Scans, recon and audits run through the same pipeline as the CLI.

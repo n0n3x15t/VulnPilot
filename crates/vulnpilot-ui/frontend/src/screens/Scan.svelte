@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { app } from '../lib/app.svelte';
+  import { PIPELINE, app } from '../lib/app.svelte';
   import type { TargetRow } from '../lib/types';
 
   let targets = $state<TargetRow[]>([]);
@@ -39,13 +39,12 @@
 </script>
 
 <div class="top">
-  <h1>Scan</h1>
-  {#if app.running}<span class="tag warn" style="display:inline-flex;align-items:center;gap:6px"><span class="dot acc"></span>running · {done}/{app.scanHosts.length} hosts</span>
-  {:else if app.result && 'ok' in app.result}<span class="tag {app.result.ok.stopped ? 'warn' : 'good'}">{app.result.ok.stopped ? 'stopped' : app.result.ok.incomplete ? 'finished, not everything checked' : 'finished'}</span>{/if}
-  <span class="meta">read-only checks · every request is scope-checked, rate-limited and audit-logged{app.tor?.enabled ? ' · via Tor' : ''}</span>
+  <h1>scan{#if app.running}<span class="dim">· running · host {done}/{app.scanHosts.length}</span>
+    {:else if app.result && 'ok' in app.result}<span class={app.result.ok.stopped ? 't-warn' : 't-good'}>· {app.result.ok.stopped ? 'stopped' : app.result.ok.incomplete ? 'finished, not everything checked' : 'finished'}</span>{/if}</h1>
+  <span class="meta">read-only · scope-checked, rate-limited, audit-logged{app.tor?.enabled ? ' · via Tor' : ''}</span>
   <div class="right">
-    {#if app.running}<button class="btn danger" onclick={() => app.stop()}>Stop scan</button>
-    {:else}<button class="btn primary" onclick={start} disabled={!chosen.length}>Start scan</button>{/if}
+    {#if app.running}<button class="btn danger" onclick={() => app.stop()}>■ stop</button>
+    {:else}<button class="btn primary" onclick={start} disabled={!chosen.length}>▶ start scan</button>{/if}
   </div>
 </div>
 
@@ -69,7 +68,16 @@
 </div>
 
 {#if live}
-  <div class="stats">
+  <div class="page" style="flex:none;padding-bottom:0">
+    <div class="pipe" aria-label="Scan pipeline">
+      {#each PIPELINE as s, i (s)}
+        {#if i}<span class="arr">→</span>{/if}
+        <span class="stage {app.running ? (i < app.stageIdx ? 'done' : i === app.stageIdx ? 'live' : '') : app.result ? (i < 4 || ('ok' in app.result && app.result.ok.scan_id !== null) ? 'done' : '') : ''}"><span class="d"></span>{s}</span>
+      {/each}
+      <span style="margin-left:auto;color:var(--mute)">{app.running ? `elapsed ${mmss(elapsed)}` : app.result ? `took ${mmss(elapsed)}` : ''}</span>
+    </div>
+  </div>
+  <div class="stats" style="margin-top:12px;border-top:1px solid var(--line)">
     <div class="stat"><div class="k">Elapsed</div><div class="v mono">{mmss(elapsed)}</div></div>
     <div class="stat"><div class="k">Requests</div><div class="v mono">{app.counters.requests}</div></div>
     <div class="stat"><div class="k">Rate</div><div class="v mono">{rate}/s</div></div>
